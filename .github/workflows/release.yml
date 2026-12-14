@@ -55,18 +55,12 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      # musl builds need a musl-capable linker for any C dependencies.
-      # All current deps are pure Rust, but install it so a future dep
-      # does not silently break the static build.
-      - name: Install musl toolchain
+      # All current dependencies are pure Rust, so musl targets link without a
+      # C cross-toolchain. This step just records the dependency set so a future
+      # C dependency shows up in the log when the static link fails.
+      - name: Record dependencies
         if: contains(matrix.target, 'musl')
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq musl-tools
-          if [ "${{ matrix.target }}" = "aarch64-unknown-linux-musl" ]; then
-            sudo apt-get install -y -qq gcc-aarch64-linux-gnu
-            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
-          fi
+        run: cargo tree --depth 1
 
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
@@ -128,18 +122,22 @@ jobs:
           name: ${{ steps.tag.outputs.name }}
           draft: false
           prerelease: false
-          generate_release_notes: true
+          generate_release_notes: false
           files: |
             dist/*.tar.gz
             dist/*.sha256
           body: |
+            `shshelf` is a terminal manager for shell scripts and environment
+            variables, with a Yazi-style three-pane TUI. It never writes outside
+            the project directory.
+
             ## Install
 
             Download the archive for your platform, verify the checksum, and put
             the binary on your `PATH`:
 
             ```bash
-            sha256sum -c shshelf-<target>.tar.gz.sha256
+            sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS: shasum -a 256 -c
             tar -xzf shshelf-<target>.tar.gz
             install -m 755 shshelf ~/.local/bin/
             ```
@@ -152,4 +150,18 @@ jobs:
             | macOS Apple Silicon | `aarch64-apple-darwin` |
 
             The Linux binaries are statically linked — they run on any glibc
-            version without additional dependencies.
+            version without additional dependencies. The macOS binaries are not
+            code-signed; on first run use `xattr -d com.apple.quarantine ./shshelf`
+            if Gatekeeper complains.
+
+            ## Features
+
+            - Three-pane TUI (list / preview / metadata) with `h` `l` focus switching
+            - Notes, tags, favorites, custom commands, per-entry env vars
+            - Script health checks: exec bit, shebang interpreter, `# deps:` declarations
+            - `X` fixes a missing execute bit in place
+            - tmux and foreground runs; `R` runs with arguments and remembers history
+            - Fuzzy search with `@flag` and `#tag` filters
+            - Switchable environment profiles (`dev` / `prod`) exporting `.shshelf/env.sh`
+            - Trash: `D` to trash, `T` to restore or purge
+            - Guard-enforced write boundary: nothing outside the project is written
