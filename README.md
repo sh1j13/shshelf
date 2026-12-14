@@ -1,0 +1,288 @@
+# shshelf
+
+> A terminal shelf for the scripts and environment variables you forgot you had.
+
+`shshelf` is a Rust TUI that keeps every script, symlink and `export` line you
+have accumulated in one place — with notes, tags, health checks, run history and
+switchable environment profiles — and **never writes outside the project
+directory**.
+
+终端里的脚本与环境变量管理器。散落在 `~/.local/bin`、`~/go/bin`、项目目录里的脚本，
+`~/.zshrc` 里堆着的 `export PATH` 和 `alias`，过两个月自己都忘了有哪些、加没加 PATH、
+在哪一行、怎么启动。shshelf 把它们放到一个 yazi 风格的三栏界面里统一管理。
+
+- **只读系统配置**：`~/.zshrc`、`~/.bashrc` 等只解析不修改，由 `src/safety.rs` 的
+  `Guard` 强制保证，所有写入限定在项目内的 `.shshelf/` 目录。
+- **脚本健康检查**：缺执行权限、解释器不在 PATH、`# deps:` 声明的依赖缺失，一眼看到，`X` 一键修复。
+- **环境 Profiles**：`dev` / `prod` 整套变量一键切换，导出成可 `source` 的 `.shshelf/env.sh`。
+- **回收站**：删除脚本先进 `.shshelf/trash/`，可恢复，不直接 `rm`。
+
+## 目录
+
+- [功能](#功能)
+- [安装](#安装)
+- [快速开始](#快速开始)
+- [快捷键](#快捷键)
+- [安全边界](#安全边界)
+- [配置](#配置)
+- [开发](#开发)
+- [贡献](#贡献)
+- [许可证](#许可证)
+
+## 功能
+
+| | |
+|---|---|
+| **三栏 TUI** | 列表 / 预览 / 元数据，`h` `l` 切换焦点，与 yazi 同款手感 |
+| **脚本清单** | 扫描项目 `scripts/`、`$PATH` 中的用户目录、rc 文件里的 `export` 和 `alias` |
+| **备注与标签** | 从脚本首行 `#` 注释自动提取备注，可编辑、打标签 |
+| **健康检查** | 执行权限、shebang 解释器、`# deps:` 声明的外部命令 |
+| **运行** | tmux 新窗口或前台运行；`R` 带参数，历史参数可复用 |
+| **运行记录** | 上次运行时间、耗时、退出码；失败在列表里标红 |
+| **模糊搜索** | `dbd` 匹配 `db-dump.sh`；`@no-path` `@warn` `@fav` 结构化过滤；`#标签` 过滤 |
+| **环境 Profiles** | `dev` / `prod` 整套变量切换，导出 `env.sh` |
+| **回收站** | 软删除、恢复、永久删除，30 天自动清理 |
+| **无字体依赖** | 默认通用 Unicode 图标，不装 Nerd Font 也不乱码 |
+
+## 安装
+
+需要 Rust 1.85+（edition 2024）。
+
+```bash
+git clone https://github.com/sh1j13/shshelf.git
+cd shshelf
+cargo build --release
+./target/release/shshelf
+```
+
+或直接使用仓库里的 `run.sh`，它会优先使用项目本地的 `.toolchain/`（如果存在），
+否则回退到系统 `cargo`：
+
+```bash
+./run.sh          # 启动
+./run.sh build    # 构建 release
+```
+
+装到 PATH，方便在任意目录启动：
+
+```bash
+cargo install --path .
+# 或
+ln -s "$PWD/target/release/shshelf" ~/.local/bin/shshelf
+```
+
+## 快速开始
+
+```bash
+shshelf -s ./scripts   # 指定额外扫描的脚本目录（默认项目内 scripts/）
+```
+
+不进 TUI 也能看：
+
+```bash
+./run.sh list | head -30   # 扫描到的脚本/二进制及 PATH 状态（✓ / ✗）
+./run.sh rc                # 解析出的顶层 export / alias 定义
+./run.sh export-env        # 生成 .shshelf/env.sh + .shshelf/bin/ 软链
+```
+
+### 导出的 PATH 是怎么组织的
+
+`export-env` **不会**把 `scripts/` 下的每个子目录都塞进 PATH。它只往 PATH
+加一个目录 `.shshelf/bin/`，然后在里面给每个脚本建一个**去掉扩展名**的软链：
+
+```
+.shshelf/bin/db-dump   -> ../../scripts/backup/db-dump.sh
+.shshelf/bin/serve     -> ../../scripts/dev/serve.sh
+.shshelf/bin/kit       -> ../../scripts/dev/kit.sh
+```
+
+所以 `db-dump.sh` 实际敲的是 `db-dump`。软链是相对路径，整个项目目录
+挪了位置也不会断。重名脚本会自动加父目录前缀（`dev-run` / `net-run`）。
+软链指向项目外会被 `Guard` 拒绝；脚本删除后下次导出会自动清掉对应软链。
+
+生成的 `.shshelf/env.sh` 是否 `source` 由你决定，shshelf 从不改你的 rc 文件。
+
+## 快捷键
+
+| 键 | 作用 |
+|----|------|
+| `j` / `k` 或 `↑` / `↓` | 列表移动 / 预览滚动 / 选择环境变量 |
+| `h` / `l` 或 `←` / `→` | 在 列表 / 预览 / 元数据 三栏间切换焦点 |
+| `g` / `G` | 跳到首项 / 末项 |
+| `Tab` / `Shift+Tab` | 切换顶部标签页 |
+| `Enter` | 在 tmux 窗口运行（在元数据栏时编辑选中环境变量） |
+| `Shift+Enter` | 前台运行，退出后返回 |
+| `R` | 带参数运行，`↑` / `↓` 在历史参数间切换 |
+| `X` | 一键 `chmod +x` 修复选中脚本的执行权限 |
+| `f` | 收藏 / 取消收藏 |
+| `n` | 编辑备注（支持多行，`Shift+Enter` 换行） |
+| `t` | 编辑标签（中英文逗号分隔） |
+| `c` | 自定义启动命令 |
+| `E` | 添加环境变量（先输入名，再输入值） |
+| `Space` / `e` / `d` | 在元数据栏：启用/禁用、修改值、删除选中的环境变量 |
+| `a` | 在项目 `scripts/` 下新建可执行脚本（自动创建子目录与模板） |
+| `x` | 安全导出 `.shshelf/env.sh` |
+| `P` / `p` | 打开 profile 面板 / 直接切到下一个 profile |
+| `T` | 打开回收站面板 |
+| `D` | 把选中脚本移入回收站（可恢复） |
+| `/` 或 `s` | 搜索（见下） |
+| `r` | 重新扫描 |
+| `y` | 复制路径到剪贴板（支持 `wl-copy`/`xclip`/`xsel`/`pbcopy`） |
+| `o` | 在 `$EDITOR` 中打开（安全挂起并恢复 TUI） |
+| `?` | 帮助 |
+| `q` / `Ctrl+C` | 退出 |
+
+### 搜索与过滤
+
+`/` 打开搜索框，支持三种写法混用：
+
+| 写法 | 含义 | 例子 |
+|------|------|------|
+| 文字 | 名称模糊匹配（子序列，fzf 风格）；备注/标签用子串匹配 | `dbd` → `db-dump.sh` |
+| `@flag` | 结构化过滤 | `@no-path` `@warn` `@fav` `@script` `@run` `@fail` |
+| `#tag` | 按标签过滤（多个标签是 AND） | `#backup` `#dev #工具` |
+
+例如 `@warn dbd` 表示"有健康问题且名字像 dbd"。`Esc` 清空搜索。
+
+### 脚本健康检查
+
+扫描时自动检查每个脚本，有问题就在列表里标 `⚠`，详情栏给出具体原因：
+
+- **缺执行权限** —— 按 `X` 一键修复（仍受 `Guard` 约束，只改项目内文件）。
+- **解释器不在 PATH** —— 读 shebang（含 `#!/usr/bin/env -S ...`），找不到就警告。
+- **缺少依赖** —— 脚本里写一行 `# deps: jq, ffmpeg`（也认 `# 依赖: ...`），
+  shshelf 会检查这些命令是否存在，详情栏里逐个标 ✓/✗。
+
+### 运行记录
+
+前台运行（`Shift+Enter` 或 `R` + `Shift+Enter`）会记录退出码与耗时，
+列表里显示 `✓` / `✗`，详情栏显示上次运行时间、耗时、参数和历史参数。
+tmux 后台运行时无法观察退出码，记为"▶ 运行中"而不是谎报成功。
+
+## 界面
+
+三栏布局，支持 `h` / `l`（或方向键 `←` / `→`）在三栏间切换焦点：
+
+1. **scripts**（左栏）：脚本/二进制/环境变量列表，实时标记 `✓PATH` / `✗PATH`、收藏星标、标签与首行备注。
+2. **preview**（中栏）：路径、来源、PATH 状态、rc 定义行号与源码，以及可滚动的脚本内容预览（最多 120 行带行号）。
+3. **meta**（右栏）：备注、完整启动命令、健康检查结果、运行记录、依赖、标签，以及可逐项开关/修改/删除的环境变量。
+
+顶部五个标签页：
+
+| 标签 | 内容 |
+|------|------|
+| 全部 | 所有条目，收藏置顶 |
+| 收藏 | 标星的条目 |
+| 脚本 | 项目 `scripts/` 及所有脚本文件 |
+| PATH | `$PATH` 及常见用户 bin 目录中的条目 |
+| 环境变量 | 从 rc 文件解析出的顶层 `export` 和 `alias` |
+
+## 安全边界
+
+**shshelf 不会修改项目目录之外的任何文件。**
+
+- `~/.zshrc`、`~/.bashrc`、`.bash_profile`、`.profile` 只被**读取解析**，从不写入。
+- 所有状态（备注、标签、启动命令、每个脚本的环境变量、profiles、回收站）存在项目的 `.shshelf/store.json`。
+- 导出的 shell 片段只写入项目内的 `.shshelf/env.sh`，是否 `source` 完全由你决定。
+- 在外部编辑器打开项目外文件时（按 `o`），会先弹出确认框。
+- 这条约束由 `src/safety.rs` 的 `Guard` 强制执行：所有写入都必须经过
+  `Guard::write` / `symlink` / `create_dir` / `remove`，路径解析后不在项目内直接拒绝。
+  对相对路径的 `..` 逃逸也有词法规范化兜底（见 `lexical_normalize`）。
+
+## 配置
+
+### 环境变量
+
+| 变量 | 作用 |
+|------|------|
+| `SHSHELF_SYSTEM=1` | 连 `/usr/bin` 等系统目录一起扫描 |
+| `SHSHELF_NERD=1` | 启用 Nerd Font 图标（默认通用 Unicode 符号，无字体依赖） |
+
+### CLI
+
+```
+shshelf [选项]
+
+  -s, --scripts <DIR>   额外扫描的脚本目录（默认项目内 scripts/）
+  -C, --cwd <DIR>       运行脚本时的工作目录（默认当前目录）
+      --list            列出发现的条目后退出
+      --list-rc         打印解析出的 shell 定义后退出
+      --export-env      生成 .shshelf/env.sh
+      --profile <NAME>  配合 --export-env：导出指定 profile（不改保存的选择）
+  -h, --help            显示帮助
+  -V, --version         显示版本
+```
+
+### 环境 Profiles
+
+把一整套环境变量打包成一个可切换的单元，比如 `dev` / `prod`：
+
+```
+按 P 打开面板
+  a  新建 profile（输入名字）
+  v  给选中的 profile 加变量（先输名字，再输值）
+  Enter  激活选中的 profile
+  n  停用当前 profile
+  d  删除 profile
+```
+
+切换后 `.shshelf/env.sh` 会自动重新生成，运行脚本时也会注入当前 profile 的变量
+（按条目单独设置的变量优先级更高，同名时覆盖 profile 的）。
+
+```bash
+./run.sh export-env --profile prod   # 一次性用指定 profile 导出
+```
+
+### 回收站
+
+删除脚本按 `D`，文件会移到 `.shshelf/trash/<id>/` 而不是直接消失，
+`T` 打开面板可以 `Enter` 恢复、`d` 永久删除（会二次确认）。
+
+只有项目 `scripts/` 下的文件能删除——PATH 里的系统二进制和符号链接不在
+shshelf 的管理范围内，按 `D` 会直接拒绝。恢复时如果原路径已被别的文件占用，
+会报错而不是覆盖。超过 30 天的回收站条目在启动时自动清理。
+
+## 开发
+
+工具链装在项目的 `.toolchain/` 下（不污染系统 `~/.cargo`、`~/.rustup`），
+通过 `run.sh` 注入环境变量：
+
+```bash
+./run.sh test      # 运行单元测试
+./run.sh build     # release 构建
+./run.sh clean     # 清理 target/
+```
+
+> `.cargo/config.toml` 配置的是国内 crates.io 镜像（rsproxy），
+> 已加入 `.gitignore`，不会进仓库。克隆后如需加速可自行创建。
+
+### 项目结构
+
+```
+src/
+├── main.rs     # 参数解析、CLI 子命令
+├── app.rs      # 应用状态、筛选、导航、profiles、回收站动作
+├── ui.rs       # 渲染（三栏 + 弹窗 + profiles/回收站面板）
+├── event.rs    # 键盘事件、动作分发
+├── model.rs    # 条目模型、扫描、健康检查、模糊匹配
+├── rcfile.rs   # shell rc 文件只读解析
+├── launch.rs   # tmux / 前台执行 / 编辑器
+├── store.rs    # 元数据持久化、env.sh 导出、profiles、回收站
+└── safety.rs   # 写入边界（Guard）
+```
+
+## 贡献
+
+欢迎 issue 和 PR。提交前请确保：
+
+```bash
+cargo fmt --all
+cargo clippy --all-targets
+cargo test
+```
+
+改动涉及写入逻辑时，请补充或更新 `src/safety.rs` 的边界测试。
+
+## 许可证
+
+[MIT](LICENSE)
