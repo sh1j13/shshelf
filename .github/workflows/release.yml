@@ -33,10 +33,12 @@ jobs:
             target: aarch64-unknown-linux-musl
             archive: tar.gz
           # macOS: built natively on Apple's runners.
-          - os: macos-13
+          # macos-13/macos-14 are retired; a plain `macos-N` label is Intel,
+          # `macos-N-arm64` is Apple Silicon.
+          - os: macos-15
             target: x86_64-apple-darwin
             archive: tar.gz
-          - os: macos-14
+          - os: macos-15-arm64
             target: aarch64-apple-darwin
             archive: tar.gz
 
