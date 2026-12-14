@@ -989,7 +989,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod debug_tests {
+mod scan_tests {
     use super::*;
 
     #[test]

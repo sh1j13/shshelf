@@ -284,10 +284,34 @@ fn lexical_normalize(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    fn tmp_root(name: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("shshelf-guard-{name}"));
-        std::fs::create_dir_all(&p).unwrap();
-        std::fs::canonicalize(&p).unwrap()
+    /// A temp directory that deletes itself on drop, so running the suite does
+    /// not leave `shshelf-*` directories behind in /tmp.
+    struct TempRoot(PathBuf);
+
+    impl TempRoot {
+        fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("shshelf-guard-{name}"));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(std::fs::canonicalize(&p).unwrap())
+        }
+    }
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for TempRoot {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    fn tmp_root(name: &str) -> TempRoot {
+        TempRoot::new(name)
     }
 
     #[test]
@@ -301,7 +325,7 @@ mod tests {
     #[test]
     fn denies_outside_root() {
         let root = tmp_root("outside");
-        let g = Guard::new(root);
+        let g = Guard::new(root.to_path_buf());
         assert!(!g.allows(Path::new("/home/someone/.zshrc")));
         assert!(!g.allows(Path::new("/etc/passwd")));
     }
@@ -317,7 +341,7 @@ mod tests {
     #[test]
     fn write_outside_is_rejected() {
         let root = tmp_root("write");
-        let g = Guard::new(root);
+        let g = Guard::new(root.to_path_buf());
         let err = g.write(Path::new("/tmp/shshelf-should-not-exist"), b"x");
         assert!(err.is_err());
         assert!(!Path::new("/tmp/shshelf-should-not-exist").exists());

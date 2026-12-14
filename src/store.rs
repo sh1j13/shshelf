@@ -589,12 +589,28 @@ impl Store {
 mod tests {
     use super::*;
 
-    fn tmp_root(name: &str) -> PathBuf {
+    /// Deletes its directory on drop so the suite leaves nothing in /tmp.
+    struct TempRoot(PathBuf);
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for TempRoot {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    fn tmp_root(name: &str) -> TempRoot {
         let p = std::env::temp_dir().join(format!("shshelf-store-{name}"));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(p.join("scripts/dev")).unwrap();
         std::fs::create_dir_all(p.join("scripts/net")).unwrap();
-        std::fs::canonicalize(&p).unwrap()
+        TempRoot(std::fs::canonicalize(&p).unwrap())
     }
 
     fn make_script(dir: &Path, name: &str) -> PathBuf {
@@ -768,7 +784,23 @@ mod run_tests {
 mod profile_trash_tests {
     use super::*;
 
-    fn setup(name: &str) -> (PathBuf, Paths) {
+    /// Deletes its directory on drop so the suite leaves nothing in /tmp.
+    struct TempRoot(PathBuf);
+
+    impl Drop for TempRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl std::ops::Deref for TempRoot {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    fn setup(name: &str) -> (TempRoot, Paths) {
         let root = std::env::temp_dir().join(format!("shshelf-pt-{name}"));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("scripts/dev")).unwrap();
@@ -780,7 +812,7 @@ mod profile_trash_tests {
             trash_dir: data_dir.join("trash"),
             guard: Guard::new(root.clone()),
         };
-        (root, paths)
+        (TempRoot(root), paths)
     }
 
     fn var(k: &str, v: &str) -> crate::model::EnvVar {
