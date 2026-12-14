@@ -32,13 +32,14 @@ jobs:
           - os: ubuntu-latest
             target: aarch64-unknown-linux-musl
             archive: tar.gz
-          # macOS: built natively on Apple's runners.
-          # macos-13/macos-14 are retired; a plain `macos-N` label is Intel,
-          # `macos-N-arm64` is Apple Silicon.
+          # macOS: both targets build on the Intel runner. The macOS SDK is
+          # universal, so `--target aarch64-apple-darwin` cross-compiles cleanly;
+          # this avoids waiting on the scarce `macos-15-arm64` runner queue.
+          # macos-13/macos-14 are retired.
           - os: macos-15
             target: x86_64-apple-darwin
             archive: tar.gz
-          - os: macos-15-arm64
+          - os: macos-15
             target: aarch64-apple-darwin
             archive: tar.gz
 
