@@ -46,6 +46,27 @@ directory**.
 
 ## 安装
 
+### 预编译二进制（推荐）
+
+从 [Releases](https://github.com/sh1j13/shshelf/releases) 下载对应平台的压缩包：
+
+| 平台 | 文件名 |
+|------|--------|
+| Linux x86_64（静态） | `shshelf-x86_64-unknown-linux-musl.tar.gz` |
+| Linux aarch64（静态） | `shshelf-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Intel | `shshelf-x86_64-apple-darwin.tar.gz` |
+| macOS Apple Silicon | `shshelf-aarch64-apple-darwin.tar.gz` |
+
+```bash
+sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS 用 shasum -a 256 -c
+tar -xzf shshelf-<target>.tar.gz
+install -m 755 shshelf ~/.local/bin/
+```
+
+Linux 版本是**静态链接**的（musl），不依赖 glibc 版本，任何发行版都能直接跑。
+
+### 从源码编译
+
 需要 Rust 1.85+（edition 2024）。
 
 ```bash
