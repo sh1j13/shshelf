@@ -100,6 +100,11 @@ jobs:
   release:
     name: Publish release
     needs: build
+    # Publish whatever built successfully. A single platform failing (a hosted
+    # runner that cannot be acquired, for example) should not throw away the
+    # archives that did build — the failure is still visible on the run, and the
+    # missing target is obvious in the asset list.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
