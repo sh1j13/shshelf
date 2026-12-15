@@ -13,6 +13,12 @@
 # Pre-workspace state from v0.1.0, kept for migration
 /.shshelf/
 
+# Working planning documents — internal reference, not published
+/shshelf开发设计文档.md
+/shshelf产品迭代与项目管理计划.md
+/CLAUDE.md
+/docs/
+
 # Local scratch/backup directories
 /.inspect/
 

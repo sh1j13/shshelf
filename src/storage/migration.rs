@@ -1,6 +1,6 @@
 //! Schema migration and one-time import of pre-workspace state.
 //!
-//! Rules (from `docs/STORAGE.md`):
+//! Rules:
 //!
 //! 1. Never overwrite the old data — back it up first.
 //! 2. Step version by version, one pure function per step.

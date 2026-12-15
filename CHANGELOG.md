@@ -10,8 +10,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `docs/` 文档体系：`AUDIT.md`、`ARCHITECTURE.md`、`DATA_MODEL.md`、`STORAGE.md`、
-  `TESTING.md`、`ROADMAP.md`、`SPRINTS.md`、`DEVELOPMENT.md`、`KNOWN_ISSUES.md`。
 - **统一资产模型**（Sprint 02）：`core::asset` 定义 `Asset`、`AssetType`、`AssetData`、
   `AssetStatus` 以及五种类型专属数据；`core::convert` 把扫描到的 `Entry` + `Meta`
   适配成 `Asset`。行为不变，UI 仍使用 `Entry`。

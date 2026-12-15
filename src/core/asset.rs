@@ -7,7 +7,7 @@
 //!
 //! The stably-serialized form is the source of truth for the on-disk store, so
 //! the `serde` representation (variant names and field names) must not change
-//! without a migration. See `docs/DATA_MODEL.md`.
+//! without a migration.
 
 use std::collections::BTreeMap;
 

@@ -281,25 +281,6 @@ shshelf 的管理范围内，按 `D` 会直接拒绝。恢复时如果原路径�
 > `.cargo/config.toml` 配置的是国内 crates.io 镜像（rsproxy），
 > 已加入 `.gitignore`，不会进仓库。克隆后如需加速可自行创建。
 
-### 项目文档
-
-`docs/` 下是 V1.0 迭代的文档基线：
-
-| 文件 | 内容 |
-|------|------|
-| `docs/AUDIT.md` | 现状审计：已实现 / 未实现 / 需重构 / 可复用 / 数据兼容 |
-| `docs/ARCHITECTURE.md` | 当前与目标分层、数据流、模块边界 |
-| `docs/DATA_MODEL.md` | `Entry`/`Meta` 现状与统一 `Asset` 目标模型 |
-| `docs/STORAGE.md` | 工作空间、XDG 目录、原子写入、v1→v2 迁移 |
-| `docs/TESTING.md` | 测试现状、缺口、集成与手动验收约定 |
-| `docs/ROADMAP.md` | M0–M4 里程碑与 V1.0 验收标准映射 |
-| `docs/SPRINTS.md` | 各 Sprint 任务与实时状态 |
-| `docs/DEVELOPMENT.md` | 开发命令、约束、代码风格 |
-| `docs/KNOWN_ISSUES.md` | 已知问题（P0–P3） |
-
-产品设计与迭代计划的原始文档仍在仓库根目录：`shshelf开发设计文档.md`、
-`shshelf产品迭代与项目管理计划.md`。
-
 ### 项目结构
 
 ```
@@ -312,7 +293,9 @@ src/
 ├── rcfile.rs   # shell rc 文件只读解析
 ├── launch.rs   # tmux / 前台执行 / 编辑器
 ├── store.rs    # 元数据持久化、env.sh 导出、profiles、回收站
-└── safety.rs   # 写入边界（Guard）
+├── core/       # 统一资产模型（Asset / AssetType / AssetData）
+├── storage/    # 工作空间、JSON 仓库、schema 迁移
+└── safety.rs   # 写入边界（Guard，多根）
 ```
 
 ## 贡献

@@ -14,7 +14,7 @@ use crate::model::{Entry, Kind, Meta, Source};
 /// Build an [`Asset`] from a scanned entry and its saved metadata.
 ///
 /// The ID keeps the legacy `script:` / `path:` / `rc:` scheme so existing
-/// metadata keys still resolve (see `docs/STORAGE.md` §3.3); it is also recorded
+/// metadata keys still resolve; it is also recorded
 /// in `legacy_ids` so a later re-keying migration can find it.
 pub fn asset_from_entry(entry: &Entry, meta: &Meta) -> Asset {
     let id = asset_id(entry);

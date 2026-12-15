@@ -131,14 +131,82 @@ jobs:
             dist/*.tar.gz
             dist/*.sha256
           body: |
-            `shshelf` is a terminal manager for shell scripts and environment
-            variables, with a Yazi-style three-pane TUI. It never writes outside
-            the project directory.
+            <div align="center">
 
-            ## Install
+            # shshelf
 
-            Download the archive for your platform, verify the checksum, and put
-            the binary on your `PATH`:
+            **终端里的脚本与环境变量管理器**
+
+            </div>
+
+            ---
+
+            ## 中文
+
+            `shshelf` 把散落在各处的脚本、`$PATH` 命令、环境变量和 alias 收进一个
+            Yazi 风格的三栏终端界面里。带备注、标签、健康检查、运行历史和可切换的环境
+            Profile —— 并且**不会改动项目目录之外的任何文件**。
+
+            ### 安装
+
+            下载对应平台的压缩包，校验后放进 `PATH`：
+
+            ```bash
+            sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS 用 shasum -a 256 -c
+            tar -xzf shshelf-<target>.tar.gz
+            install -m 755 shshelf ~/.local/bin/
+            ```
+
+            | 平台 | 目标三元组 |
+            |---|---|
+            | Linux x86_64（静态） | `x86_64-unknown-linux-musl` |
+            | Linux aarch64（静态） | `aarch64-unknown-linux-musl` |
+            | macOS Intel | `x86_64-apple-darwin` |
+            | macOS Apple Silicon | `aarch64-apple-darwin` |
+
+            Linux 版本是静态链接的，不依赖 glibc 版本。macOS 版本未签名，首次运行若被
+            Gatekeeper 拦截，执行 `xattr -d com.apple.quarantine ./shshelf`。
+
+            ### 本次更新
+
+            - **统一资产模型**：脚本、命令、环境变量、alias、Compose 项目共用一套结构，
+              为后续新增资产类型打底。
+            - **全局工作空间**：状态不再跟着当前目录走，默认存放在项目同级的
+              `shshelf-workspace/`，可用 `SHSHELF_WORKSPACE` 覆盖。
+            - **原子写入**：状态文件改为临时文件 + `fsync` + `rename`，写入途中崩溃不会
+              留下残缺的 JSON。
+            - **旧数据自动迁移**：首次启动会发现旧的 `.shshelf/store.json`，先备份到
+              `backups/` 再导入；备注、标签、运行历史全部保留。
+            - **更严的写入边界**：`Guard` 支持多个允许写入的根目录，回收站的移动、复制、
+              删除也都纳入检查。
+
+            ### 常用快捷键
+
+            | 键 | 作用 |
+            |---|---|
+            | `j` / `k` · `h` / `l` | 移动 · 在三栏间切换焦点 |
+            | `Enter` / `Shift+Enter` | 在 tmux 窗口运行 / 前台运行 |
+            | `R` | 带参数运行（历史参数可复用） |
+            | `/` | 搜索：`dbd` 模糊匹配、`@warn` 过滤、`#backup` 标签 |
+            | `X` | 修复执行权限 |
+            | `n` / `t` / `f` | 备注 / 标签 / 收藏 |
+            | `P` / `T` | 环境 Profile 面板 / 回收站 |
+            | `?` | 帮助 |
+
+            ---
+
+            ## English
+
+            `shshelf` is a terminal manager for the shell scripts, `$PATH` commands,
+            environment variables and aliases you have accumulated. It gives them a
+            Yazi-style three-pane TUI with notes, tags, health checks, run history
+            and switchable environment profiles — and it **never writes a file
+            outside the project directory**.
+
+            ### Install
+
+            Download the archive for your platform, verify the checksum, and put the
+            binary on your `PATH`:
 
             ```bash
             sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS: shasum -a 256 -c
@@ -153,19 +221,36 @@ jobs:
             | macOS Intel | `x86_64-apple-darwin` |
             | macOS Apple Silicon | `aarch64-apple-darwin` |
 
-            The Linux binaries are statically linked — they run on any glibc
-            version without additional dependencies. The macOS binaries are not
-            code-signed; on first run use `xattr -d com.apple.quarantine ./shshelf`
-            if Gatekeeper complains.
+            The Linux binaries are statically linked and run on any glibc version.
+            The macOS binaries are not code-signed; if Gatekeeper complains on first
+            run, use `xattr -d com.apple.quarantine ./shshelf`.
 
-            ## Features
+            ### What's new
 
-            - Three-pane TUI (list / preview / metadata) with `h` `l` focus switching
-            - Notes, tags, favorites, custom commands, per-entry env vars
-            - Script health checks: exec bit, shebang interpreter, `# deps:` declarations
-            - `X` fixes a missing execute bit in place
-            - tmux and foreground runs; `R` runs with arguments and remembers history
-            - Fuzzy search with `@flag` and `#tag` filters
-            - Switchable environment profiles (`dev` / `prod`) exporting `.shshelf/env.sh`
-            - Trash: `D` to trash, `T` to restore or purge
-            - Guard-enforced write boundary: nothing outside the project is written
+            - **Unified asset model** — scripts, commands, environment variables,
+              aliases and Compose projects share one structure, so new asset types
+              do not touch every manager.
+            - **Global workspace** — state no longer follows the current directory.
+              It lives in `shshelf-workspace/` next to the project by default;
+              override with `SHSHELF_WORKSPACE`.
+            - **Atomic writes** — state files are written to a temp file, `fsync`ed
+              and renamed, so a crash mid-write cannot leave truncated JSON.
+            - **Automatic migration** — the old `.shshelf/store.json` is found on
+              first start, backed up under `backups/`, then imported with notes,
+              tags and run history intact.
+            - **Stricter write boundary** — `Guard` now permits multiple roots, and
+              trash move/copy/delete go through it too.
+
+            ### Keys
+
+            | Key | Action |
+            |---|---|
+            | `j` / `k` · `h` / `l` | Move · switch focus between panes |
+            | `Enter` / `Shift+Enter` | Run in a tmux window / in the foreground |
+            | `R` | Run with arguments (reuses history) |
+            | `/` | Search: `dbd` fuzzy, `@warn` filter, `#backup` tag |
+            | `X` | Fix the execute bit |
+            | `n` / `t` / `f` | Note / tags / favorite |
+            | `P` / `T` | Profiles panel / Trash |
+            | `?` | Help |
+
