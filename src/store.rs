@@ -46,8 +46,26 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// All shshelf state lives under `<project>/.shshelf/`.
-    pub fn discover() -> Self {
+    /// Locate every file the legacy `Store` owns inside the given workspace.
+    ///
+    /// The store file is `store.json`, deliberately *not* the repository's
+    /// `assets.json`: the two formats are different, and sharing a path would let
+    /// either one overwrite the other (an imported v1 store was being clobbered
+    /// by the repository's own save on first run).
+    pub fn for_workspace(workspace: &crate::storage::Workspace) -> Self {
+        Self {
+            store: workspace.store_dir().join("store.json"),
+            env_sh: workspace.root().join("env.sh"),
+            bin_dir: workspace.root().join("bin"),
+            trash_dir: workspace.trash_dir(),
+            guard: workspace.guard(),
+        }
+    }
+
+    /// Legacy layout: everything under `<project>/.shshelf/`. Only used to find
+    /// and migrate state written by v0.1.0.
+    #[allow(dead_code)]
+    pub fn legacy_project_local() -> Self {
         let guard = Guard::new(Guard::detect_project_root());
         let data_dir = guard.root().join(".shshelf");
         Self {
@@ -89,6 +107,21 @@ fn relative_from(from: &Path, target: &Path) -> PathBuf {
 impl Store {
     pub fn load(paths: &Paths) -> anyhow::Result<Self> {
         if !paths.store.exists() {
+            // First run in this workspace: adopt the pre-workspace store if one
+            // exists. The repository/backup step happens in migration, which
+            // runs first and leaves a copy under `backups/`.
+            if let Some(legacy) = crate::storage::migration::detect_legacy_store() {
+                let text = std::fs::read_to_string(&legacy)
+                    .with_context(|| format!("reading {}", legacy.display()))?;
+                let mut store: Store = serde_json::from_str(&text)
+                    .with_context(|| format!("parsing {}", legacy.display()))?;
+                if store.version == 0 {
+                    store.version = 1;
+                }
+                store.seed_watch_paths();
+                store.save(paths)?;
+                return Ok(store);
+            }
             let mut s = Store {
                 version: 1,
                 ..Default::default()
@@ -119,9 +152,10 @@ impl Store {
 
     pub fn save(&self, paths: &Paths) -> anyhow::Result<()> {
         let text = serde_json::to_string_pretty(self)?;
+        // Atomic: a crash mid-write must not leave a truncated store behind.
         paths
             .guard
-            .write(&paths.store, text.as_bytes())
+            .write_atomic(&paths.store, text.as_bytes())
             .map_err(|d| anyhow::anyhow!(d))?;
         Ok(())
     }
@@ -130,7 +164,7 @@ impl Store {
     /// Never modifies `~/.zshrc` or `~/.bashrc`; the user can optionally `source` it.
     ///
     /// Scripts are not exposed by adding every directory to PATH. Instead each
-    /// script gets one extension-less symlink in `.shshelf/bin/`, so PATH stays
+    /// script gets one extension-less symlink in the workspace `bin/`, so PATH stays
     /// short and scripts are callable by name (`db-dump` rather than
     /// `db-dump.sh`). Only that single directory is added to PATH.
     pub fn export_env_sh(
@@ -163,7 +197,7 @@ impl Store {
         // Build the link farm: one extension-less name per script.
         let links = self.sync_script_links(paths, script_dir, entries)?;
 
-        out.push_str("# 脚本统一通过 .shshelf/bin/ 暴露，只往 PATH 加这一个目录\n");
+        out.push_str("# 脚本统一通过工作空间的 bin/ 暴露，只往 PATH 加这一个目录\n");
         let d = shell_quote(&paths.bin_dir.display().to_string());
         out.push_str(&format!(
             "case \":$PATH:\" in *:{d}:*) ;; *) export PATH={d}:\"$PATH\" ;; esac\n"
@@ -230,7 +264,7 @@ impl Store {
         Ok(paths.env_sh.clone())
     }
 
-    /// Reconcile `.shshelf/bin/` with the scripts that currently exist.
+    /// Reconcile the workspace `bin/` with the scripts that currently exist.
     ///
     /// Returns `(command_name, script_path)` pairs for the generated env.sh.
     /// Stale links whose target no longer exists are removed, so the directory
@@ -242,9 +276,9 @@ impl Store {
         entries: &[Entry],
     ) -> anyhow::Result<Vec<(String, PathBuf)>> {
         let guard = &paths.guard;
-        if let Err(e) = std::fs::create_dir_all(&paths.bin_dir) {
-            anyhow::bail!("创建 {} 失败: {e}", paths.bin_dir.display());
-        }
+        guard
+            .create_dir(&paths.bin_dir)
+            .map_err(|d| anyhow::anyhow!("创建 {} 失败: {d}", paths.bin_dir.display()))?;
 
         // Collect executable scripts from the scripts/ tree.
         let mut scripts: Vec<(PathBuf, String)> = Vec::new();
@@ -482,14 +516,18 @@ impl Store {
                 .unwrap_or_else(|| std::ffi::OsString::from("file")),
         );
 
-        match std::fs::rename(file, &dest) {
+        match paths.guard.rename(file, &dest) {
             Ok(()) => {}
             Err(_) => {
                 // Cross-device: copy then remove the original.
-                std::fs::copy(file, &dest)
-                    .with_context(|| format!("复制到回收站失败: {}", dest.display()))?;
-                std::fs::remove_file(file)
-                    .with_context(|| format!("删除原文件失败: {}", file.display()))?;
+                paths
+                    .guard
+                    .copy(file, &dest)
+                    .map_err(|d| anyhow::anyhow!("复制到回收站失败: {d}"))?;
+                paths
+                    .guard
+                    .remove(file)
+                    .map_err(|d| anyhow::anyhow!("删除原文件失败: {d}"))?;
             }
         }
 
@@ -534,12 +572,14 @@ impl Store {
                 .create_dir(parent)
                 .map_err(|d| anyhow::anyhow!(d))?;
         }
-        match std::fs::rename(&src, &item.original) {
+        match paths.guard.rename(&src, &item.original) {
             Ok(()) => {}
             Err(_) => {
-                std::fs::copy(&src, &item.original)
-                    .with_context(|| format!("恢复失败: {}", item.original.display()))?;
-                let _ = std::fs::remove_file(&src);
+                paths
+                    .guard
+                    .copy(&src, &item.original)
+                    .map_err(|d| anyhow::anyhow!("恢复失败: {d}"))?;
+                let _ = paths.guard.remove(&src);
             }
         }
         // Drop the now-empty trash directory and the record.
@@ -555,13 +595,10 @@ impl Store {
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("回收站里没有 id={id} 的条目"))?;
         let dir = paths.trash_dir.join(&item.id);
-        if !paths.guard.allows(&dir) {
-            anyhow::bail!("拒绝操作项目目录之外的路径");
-        }
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir)
-                .with_context(|| format!("清空失败: {}", dir.display()))?;
-        }
+        paths
+            .guard
+            .remove_tree(&dir)
+            .map_err(|d| anyhow::anyhow!("清空失败: {d}"))?;
         self.trash.retain(|t| t.id != id);
         Ok(())
     }

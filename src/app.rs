@@ -209,7 +209,19 @@ pub struct App {
 
 impl App {
     pub fn new(script_dir: PathBuf, cwd: Option<PathBuf>) -> anyhow::Result<Self> {
-        let paths = Paths::discover();
+        let workspace = crate::storage::Workspace::resolve();
+        Self::with_workspace(workspace, script_dir, cwd)
+    }
+
+    /// Build the app against a specific workspace. Tests use this so they never
+    /// touch the real one.
+    pub fn with_workspace(
+        workspace: crate::storage::Workspace,
+        script_dir: PathBuf,
+        cwd: Option<PathBuf>,
+    ) -> anyhow::Result<Self> {
+        workspace.init()?;
+        let paths = Paths::for_workspace(&workspace);
         let store = Store::load(&paths)?;
         let include_system = std::env::var_os("SHSHELF_SYSTEM").is_some();
         let mut app = App {

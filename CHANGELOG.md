@@ -4,6 +4,42 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-15
+
+基础架构版本：统一资产模型、全局工作空间、原子持久化与旧数据迁移。
+
+### Added
+
+- `docs/` 文档体系：`AUDIT.md`、`ARCHITECTURE.md`、`DATA_MODEL.md`、`STORAGE.md`、
+  `TESTING.md`、`ROADMAP.md`、`SPRINTS.md`、`DEVELOPMENT.md`、`KNOWN_ISSUES.md`。
+- **统一资产模型**（Sprint 02）：`core::asset` 定义 `Asset`、`AssetType`、`AssetData`、
+  `AssetStatus` 以及五种类型专属数据；`core::convert` 把扫描到的 `Entry` + `Meta`
+  适配成 `Asset`。行为不变，UI 仍使用 `Entry`。
+- **全局工作空间**（Sprint 03）：`storage::Workspace`，默认
+  `<项目根同级>/shshelf-workspace`，`$SHSHELF_WORKSPACE` 可覆盖。
+  一份数据服务所有运行目录。
+- **持久化仓库**（Sprint 03）：`storage::repository` 的 `AssetRepository` 与
+  `JsonRepository`，写入 `store/assets.json`，带 `schema_version`，未知字段原样保留。
+- **数据迁移**（Sprint 03）：启动时自动发现旧的 `/.shshelf/store.json`，
+  先备份到 `backups/<ts>-legacy/` 再导入；v1 元数据保存在 `legacy_meta`，
+  资产通过 `legacy_ids` 找回，ID 方案变化不再丢数据。
+- **多根写入边界**：`Guard::multi`，工作空间与项目目录同时受保护。
+- `Guard::write_atomic`（临时文件 + fsync + rename）、`rename`、`copy`、`remove_tree`。
+
+### Changed
+
+- 状态根不再跟随当前目录：工作空间固定，重启与换目录都读同一份数据。
+- `Store` 与 `assets.json` 的写入改为原子替换，崩溃不会留下截断的 JSON。
+- `store.rs` 中所有 `std::fs` 直写改为走 `Guard`（P1 技术债清零）。
+- `env.sh`/软链农场移到工作空间（`bin/` 与 `env.sh`），旧路径仅用于迁移。
+- 单元测试 43 → 82。
+
+### Notes
+
+- 当前同时存在两套存储路径：`storage::repository`（新）与 `store::Store`（旧）。
+  `App` 仍用旧的那套，Sprint 04–07 逐步切换并删除旧实现。
+- 配置目录、缓存目录、手动备份/恢复尚未实现。
+
 ## [0.1.0] - 2026-12-15
 
 First public release.

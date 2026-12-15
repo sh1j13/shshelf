@@ -14,7 +14,7 @@ directory**.
 - **只读系统配置**：`~/.zshrc`、`~/.bashrc` 等只解析不修改，由 `src/safety.rs` 的
   `Guard` 强制保证，所有写入限定在项目内的 `.shshelf/` 目录。
 - **脚本健康检查**：缺执行权限、解释器不在 PATH、`# deps:` 声明的依赖缺失，一眼看到，`X` 一键修复。
-- **环境 Profiles**：`dev` / `prod` 整套变量一键切换，导出成可 `source` 的 `.shshelf/env.sh`。
+- **环境 Profiles**：`dev` / `prod` 整套变量一键切换，导出成可 `source` 的 `env.sh`。
 - **回收站**：删除脚本先进 `.shshelf/trash/`，可恢复，不直接 `rm`。
 
 ## 目录
@@ -103,25 +103,25 @@ shshelf -s ./scripts   # 指定额外扫描的脚本目录（默认项目内 scr
 ```bash
 ./run.sh list | head -30   # 扫描到的脚本/二进制及 PATH 状态（✓ / ✗）
 ./run.sh rc                # 解析出的顶层 export / alias 定义
-./run.sh export-env        # 生成 .shshelf/env.sh + .shshelf/bin/ 软链
+./run.sh export-env        # 生成工作空间的 env.sh + bin/ 软链
 ```
 
 ### 导出的 PATH 是怎么组织的
 
 `export-env` **不会**把 `scripts/` 下的每个子目录都塞进 PATH。它只往 PATH
-加一个目录 `.shshelf/bin/`，然后在里面给每个脚本建一个**去掉扩展名**的软链：
+加一个目录（工作空间的 `bin/`），然后在里面给每个脚本建一个**去掉扩展名**的软链：
 
 ```
-.shshelf/bin/db-dump   -> ../../scripts/backup/db-dump.sh
-.shshelf/bin/serve     -> ../../scripts/dev/serve.sh
-.shshelf/bin/kit       -> ../../scripts/dev/kit.sh
+shshelf-workspace/bin/db-dump   -> ../../shshelf/scripts/backup/db-dump.sh
+shshelf-workspace/bin/serve     -> ../../shshelf/scripts/dev/serve.sh
+shshelf-workspace/bin/kit       -> ../../shshelf/scripts/dev/kit.sh
 ```
 
 所以 `db-dump.sh` 实际敲的是 `db-dump`。软链是相对路径，整个项目目录
 挪了位置也不会断。重名脚本会自动加父目录前缀（`dev-run` / `net-run`）。
 软链指向项目外会被 `Guard` 拒绝；脚本删除后下次导出会自动清掉对应软链。
 
-生成的 `.shshelf/env.sh` 是否 `source` 由你决定，shshelf 从不改你的 rc 文件。
+生成的 `env.sh` 是否 `source` 由你决定，shshelf 从不改你的 rc 文件。
 
 ## 快捷键
 
@@ -142,7 +142,7 @@ shshelf -s ./scripts   # 指定额外扫描的脚本目录（默认项目内 scr
 | `E` | 添加环境变量（先输入名，再输入值） |
 | `Space` / `e` / `d` | 在元数据栏：启用/禁用、修改值、删除选中的环境变量 |
 | `a` | 在项目 `scripts/` 下新建可执行脚本（自动创建子目录与模板） |
-| `x` | 安全导出 `.shshelf/env.sh` |
+| `x` | 安全导出 `env.sh` |
 | `P` / `p` | 打开 profile 面板 / 直接切到下一个 profile |
 | `T` | 打开回收站面板 |
 | `D` | 把选中脚本移入回收站（可恢复） |
@@ -203,11 +203,14 @@ tmux 后台运行时无法观察退出码，记为"▶ 运行中"而不是谎报
 **shshelf 不会修改项目目录之外的任何文件。**
 
 - `~/.zshrc`、`~/.bashrc`、`.bash_profile`、`.profile` 只被**读取解析**，从不写入。
-- 所有状态（备注、标签、启动命令、每个脚本的环境变量、profiles、回收站）存在项目的 `.shshelf/store.json`。
-- 导出的 shell 片段只写入项目内的 `.shshelf/env.sh`，是否 `source` 完全由你决定。
+- 所有状态（备注、标签、启动命令、每个脚本的环境变量、profiles、回收站）存在**工作空间**里：
+  默认是项目同级的 `shshelf-workspace/`（可用 `$SHSHELF_WORKSPACE` 覆盖），
+  因此换目录启动也能看到同一份数据。
+- 导出的 shell 片段只写入工作空间的 `env.sh`，是否 `source` 完全由你决定。
 - 在外部编辑器打开项目外文件时（按 `o`），会先弹出确认框。
 - 这条约束由 `src/safety.rs` 的 `Guard` 强制执行：所有写入都必须经过
-  `Guard::write` / `symlink` / `create_dir` / `remove`，路径解析后不在项目内直接拒绝。
+  `Guard::write` / `write_atomic` / `symlink` / `create_dir` / `remove` / `rename` / `copy`。
+  `Guard` 允许多个根（工作空间 + 项目目录），路径解析后不落在任何一个根内就拒绝。
   对相对路径的 `..` 逃逸也有词法规范化兜底（见 `lexical_normalize`）。
 
 ## 配置
@@ -218,6 +221,7 @@ tmux 后台运行时无法观察退出码，记为"▶ 运行中"而不是谎报
 |------|------|
 | `SHSHELF_SYSTEM=1` | 连 `/usr/bin` 等系统目录一起扫描 |
 | `SHSHELF_NERD=1` | 启用 Nerd Font 图标（默认通用 Unicode 符号，无字体依赖） |
+| `SHSHELF_WORKSPACE=/path` | 覆盖工作空间位置（默认项目同级 `shshelf-workspace/`） |
 
 ### CLI
 
@@ -228,7 +232,7 @@ shshelf [选项]
   -C, --cwd <DIR>       运行脚本时的工作目录（默认当前目录）
       --list            列出发现的条目后退出
       --list-rc         打印解析出的 shell 定义后退出
-      --export-env      生成 .shshelf/env.sh
+      --export-env      生成工作空间的 env.sh
       --profile <NAME>  配合 --export-env：导出指定 profile（不改保存的选择）
   -h, --help            显示帮助
   -V, --version         显示版本
@@ -247,7 +251,7 @@ shshelf [选项]
   d  删除 profile
 ```
 
-切换后 `.shshelf/env.sh` 会自动重新生成，运行脚本时也会注入当前 profile 的变量
+切换后 `env.sh` 会自动重新生成，运行脚本时也会注入当前 profile 的变量
 （按条目单独设置的变量优先级更高，同名时覆盖 profile 的）。
 
 ```bash
@@ -276,6 +280,25 @@ shshelf 的管理范围内，按 `D` 会直接拒绝。恢复时如果原路径�
 
 > `.cargo/config.toml` 配置的是国内 crates.io 镜像（rsproxy），
 > 已加入 `.gitignore`，不会进仓库。克隆后如需加速可自行创建。
+
+### 项目文档
+
+`docs/` 下是 V1.0 迭代的文档基线：
+
+| 文件 | 内容 |
+|------|------|
+| `docs/AUDIT.md` | 现状审计：已实现 / 未实现 / 需重构 / 可复用 / 数据兼容 |
+| `docs/ARCHITECTURE.md` | 当前与目标分层、数据流、模块边界 |
+| `docs/DATA_MODEL.md` | `Entry`/`Meta` 现状与统一 `Asset` 目标模型 |
+| `docs/STORAGE.md` | 工作空间、XDG 目录、原子写入、v1→v2 迁移 |
+| `docs/TESTING.md` | 测试现状、缺口、集成与手动验收约定 |
+| `docs/ROADMAP.md` | M0–M4 里程碑与 V1.0 验收标准映射 |
+| `docs/SPRINTS.md` | 各 Sprint 任务与实时状态 |
+| `docs/DEVELOPMENT.md` | 开发命令、约束、代码风格 |
+| `docs/KNOWN_ISSUES.md` | 已知问题（P0–P3） |
+
+产品设计与迭代计划的原始文档仍在仓库根目录：`shshelf开发设计文档.md`、
+`shshelf产品迭代与项目管理计划.md`。
 
 ### 项目结构
 

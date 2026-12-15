@@ -1,16 +1,18 @@
 //! Safety boundary.
 //!
-//! Everything shshelf writes must live inside the project directory. Files outside
-//! it (shell rc files, ~/.config, anything else) are read-only inputs. This is
-//! enforced here rather than by convention, so a future code path cannot
-//! accidentally edit the user's environment.
+//! shshelf writes only inside directories it owns: the workspace root (state,
+//! generated shell files, trash) and the project root (scripts the user asked it
+//! to create). Everything else (shell rc files, system directories) is a
+//! read-only input. This is enforced here rather than by convention, so a future
+//! code path cannot accidentally edit the user's environment.
 
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct Guard {
-    /// The only directory tree writes are allowed under.
-    root: PathBuf,
+    /// The only directory trees writes are allowed under. The first entry is the
+    /// primary root (the workspace); `root()` reports it.
+    roots: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -23,7 +25,7 @@ impl std::fmt::Display for Denied {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "拒绝写入 {}: {}。shshelf 只修改项目目录内的文件。",
+            "拒绝写入 {}: {}。shshelf 只修改工作空间和项目目录内的文件。",
             self.path.display(),
             self.reason
         )
@@ -33,17 +35,52 @@ impl std::fmt::Display for Denied {
 impl std::error::Error for Denied {}
 
 impl Guard {
+    /// A guard that permits writes only under one root.
+    #[allow(dead_code)]
     pub fn new(root: PathBuf) -> Self {
-        let root = std::fs::canonicalize(&root).unwrap_or(root);
-        Self { root }
+        Self::multi([root])
     }
 
+    /// A guard that permits writes under any of `roots`.
+    ///
+    /// Every root is canonicalized up front; a root that does not exist yet is
+    /// kept as given and re-resolved on each check, so a workspace can be
+    /// created through the same guard that protects it.
+    pub fn multi<I, P>(roots: I) -> Self
+    where
+        I: IntoIterator<Item = P>,
+        P: Into<PathBuf>,
+    {
+        let roots: Vec<PathBuf> = roots
+            .into_iter()
+            .map(|r| {
+                let p: PathBuf = r.into();
+                std::fs::canonicalize(&p).unwrap_or(p)
+            })
+            .collect();
+        Self { roots }
+    }
+
+    /// The primary root.
     pub fn root(&self) -> &Path {
-        &self.root
+        &self.roots[0]
+    }
+
+    #[allow(dead_code)]
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// True when this guard permits more than the primary root. Lets callers
+    /// report where an asset must live without knowing the root list.
+    #[allow(dead_code)]
+    pub fn is_multi_root(&self) -> bool {
+        self.roots.len() > 1
     }
 
     /// Resolve the project root from the executable location, falling back to
-    /// the current directory.
+    /// the current directory. Used only to locate the project's own `scripts/`
+    /// tree and to find pre-workspace state for migration.
     pub fn detect_project_root() -> PathBuf {
         std::env::current_exe()
             .ok()
@@ -61,10 +98,13 @@ impl Guard {
             .unwrap_or_else(|| PathBuf::from("."))
     }
 
-    /// True if `path` lies inside the project root after resolution.
+    /// True if `path` lies inside any permitted root after resolution.
     pub fn allows(&self, path: &Path) -> bool {
         let resolved = self.resolve(path);
-        resolved.starts_with(&self.root)
+        self.roots.iter().any(|root| {
+            let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            resolved.starts_with(&root)
+        })
     }
 
     /// Resolve symlinks in the parent chain so `..` and links cannot escape.
@@ -111,7 +151,7 @@ impl Guard {
         if !self.allows(path) {
             return Err(Denied {
                 path: path.to_path_buf(),
-                reason: "路径在项目目录之外",
+                reason: "路径在工作空间之外",
             });
         }
         if let Some(parent) = path.parent() {
@@ -126,11 +166,51 @@ impl Guard {
         })
     }
 
+    /// Write via a sibling temporary file and `rename`, so a crash mid-write can
+    /// never leave a truncated file behind. The temporary file is created next to
+    /// the target, which keeps the rename atomic (same filesystem).
+    pub fn write_atomic(&self, path: &Path, contents: &[u8]) -> Result<(), Denied> {
+        if !self.allows(path) {
+            return Err(Denied {
+                path: path.to_path_buf(),
+                reason: "路径在工作空间之外",
+            });
+        }
+        let parent = path.parent().unwrap_or(Path::new("."));
+        if let Err(_e) = std::fs::create_dir_all(parent) {
+            return Err(Denied {
+                path: path.to_path_buf(),
+                reason: "无法创建父目录",
+            });
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "store".to_string());
+        let tmp = parent.join(format!(".{name}.tmp-{}", std::process::id()));
+
+        let result = (|| -> std::io::Result<()> {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(contents)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(Denied {
+                path: path.to_path_buf(),
+                reason: "原子写入失败",
+            });
+        }
+        Ok(())
+    }
+
     pub fn set_executable(&self, path: &Path) -> Result<(), Denied> {
         if !self.allows(path) {
             return Err(Denied {
                 path: path.to_path_buf(),
-                reason: "路径在项目目录之外",
+                reason: "路径在工作空间之外",
             });
         }
         #[cfg(unix)]
@@ -155,7 +235,7 @@ impl Guard {
         if !self.allows(path) {
             return Err(Denied {
                 path: path.to_path_buf(),
-                reason: "路径在项目目录之外",
+                reason: "路径在工作空间之外",
             });
         }
         std::fs::create_dir_all(path).map_err(|_| Denied {
@@ -170,7 +250,7 @@ impl Guard {
         if !self.allows(path) {
             return Err(Denied {
                 path: path.to_path_buf(),
-                reason: "路径在项目目录之外",
+                reason: "路径在工作空间之外",
             });
         }
         // `remove_file` on a symlink removes the link, never the target, but
@@ -180,7 +260,7 @@ impl Guard {
             if !self.allows(&resolved) {
                 return Err(Denied {
                     path: path.to_path_buf(),
-                    reason: "软链指向项目目录之外",
+                    reason: "软链指向工作空间之外",
                 });
             }
         }
@@ -203,7 +283,7 @@ impl Guard {
         if !self.allows(link) {
             return Err(Denied {
                 path: link.to_path_buf(),
-                reason: "链接位置在项目目录之外",
+                reason: "链接位置在工作空间之外",
             });
         }
         // Resolve a relative target against the link's parent before checking.
@@ -217,7 +297,7 @@ impl Guard {
         if !self.allows(&resolved_target) {
             return Err(Denied {
                 path: resolved_target.clone(),
-                reason: "链接目标在项目目录之外",
+                reason: "链接目标在工作空间之外",
             });
         }
         if let Some(parent) = link.parent() {
@@ -250,6 +330,75 @@ impl Guard {
                 path: link.to_path_buf(),
                 reason: "当前平台不支持软链",
             })
+        }
+    }
+
+    /// Move a file between two permitted locations (trash, restore).
+    ///
+    /// Both ends are checked: moving a file *into* the workspace from outside
+    /// would still let a caller pull arbitrary files in, and moving *out* would
+    /// let it write anywhere.
+    pub fn rename(&self, from: &Path, to: &Path) -> Result<(), Denied> {
+        for p in [from, to] {
+            if !self.allows(p) {
+                return Err(Denied {
+                    path: p.to_path_buf(),
+                    reason: "路径在工作空间之外",
+                });
+            }
+        }
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| Denied {
+                path: to.to_path_buf(),
+                reason: "无法创建父目录",
+            })?;
+        }
+        std::fs::rename(from, to).map_err(|_| Denied {
+            path: to.to_path_buf(),
+            reason: "移动失败",
+        })
+    }
+
+    /// Copy a file between two permitted locations.
+    pub fn copy(&self, from: &Path, to: &Path) -> Result<(), Denied> {
+        for p in [from, to] {
+            if !self.allows(p) {
+                return Err(Denied {
+                    path: p.to_path_buf(),
+                    reason: "路径在工作空间之外",
+                });
+            }
+        }
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| Denied {
+                path: to.to_path_buf(),
+                reason: "无法创建父目录",
+            })?;
+        }
+        std::fs::copy(from, to).map(|_| ()).map_err(|_| Denied {
+            path: to.to_path_buf(),
+            reason: "复制失败",
+        })
+    }
+
+    /// Remove a whole directory tree. Used to purge a trash entry.
+    pub fn remove_tree(&self, path: &Path) -> Result<(), Denied> {
+        if !self.allows(path) {
+            return Err(Denied {
+                path: path.to_path_buf(),
+                reason: "路径在工作空间之外",
+            });
+        }
+        if path.is_symlink() || path.is_file() {
+            return self.remove(path);
+        }
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(Denied {
+                path: path.to_path_buf(),
+                reason: "删除目录失败",
+            }),
         }
     }
 }
@@ -386,5 +535,92 @@ mod tests {
         let target = root.join(".shshelf/store.json");
         g.write(&target, b"{\"ok\":true}").unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"ok\":true}");
+    }
+
+    #[test]
+    fn multi_root_allows_every_root() {
+        let a = tmp_root("multi-a");
+        let b = tmp_root("multi-b");
+        let g = Guard::multi([a.to_path_buf(), b.to_path_buf()]);
+        assert!(g.allows(&a.join("store.json")));
+        assert!(g.allows(&b.join("scripts/x.sh")));
+        assert_eq!(g.root(), a.as_path());
+        assert_eq!(g.roots().len(), 2);
+        assert!(!g.allows(Path::new("/etc/passwd")));
+    }
+
+    #[test]
+    fn multi_root_still_denies_escapes() {
+        let a = tmp_root("multi-esc");
+        let g = Guard::multi([a.clone(), tmp_root("multi-esc2").to_path_buf()]);
+        assert!(!g.allows(&a.join("..").join("elsewhere")));
+        let err = g.write(&a.join("..").join("x.txt"), b"x");
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn atomic_write_replaces_contents_and_leaves_no_temp() {
+        let root = tmp_root("atomic");
+        let g = Guard::new(root.clone());
+        let target = root.join("store.json");
+        g.write_atomic(&target, b"one").unwrap();
+        g.write_atomic(&target, b"two").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "two");
+
+        let leftovers: Vec<_> = std::fs::read_dir(root.as_path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+    }
+
+    #[test]
+    fn atomic_write_outside_is_denied() {
+        let root = tmp_root("atomic-out");
+        let g = Guard::new(root.to_path_buf());
+        let err = g.write_atomic(Path::new("/tmp/shshelf-atomic-should-not-exist"), b"x");
+        assert!(err.is_err());
+        assert!(!Path::new("/tmp/shshelf-atomic-should-not-exist").exists());
+    }
+
+    #[test]
+    fn rename_rejects_a_destination_outside() {
+        let root = tmp_root("rename-out");
+        let g = Guard::new(root.clone());
+        let src = root.join("a.sh");
+        std::fs::write(&src, "x").unwrap();
+        let err = g.rename(&src, Path::new("/tmp/shshelf-renamed.sh"));
+        assert!(err.is_err());
+        assert!(src.exists(), "source must be untouched");
+    }
+
+    #[test]
+    fn rename_and_copy_inside_work() {
+        let root = tmp_root("rename-in");
+        let g = Guard::new(root.clone());
+        let src = root.join("scripts/a.sh");
+        std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+        std::fs::write(&src, "body").unwrap();
+
+        let moved = root.join("trash/1/a.sh");
+        g.rename(&src, &moved).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "body");
+
+        let copied = root.join("restore/a.sh");
+        g.copy(&moved, &copied).unwrap();
+        assert_eq!(std::fs::read_to_string(&copied).unwrap(), "body");
+
+        g.remove_tree(&root.join("trash")).unwrap();
+        assert!(!root.join("trash").exists());
+    }
+
+    #[test]
+    fn remove_tree_outside_is_denied() {
+        let root = tmp_root("rmtree-out");
+        let g = Guard::new(root.to_path_buf());
+        let err = g.remove_tree(Path::new("/tmp"));
+        assert!(err.is_err());
     }
 }

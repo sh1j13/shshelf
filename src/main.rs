@@ -3,11 +3,13 @@
 use std::path::PathBuf;
 
 mod app;
+mod core;
 mod event;
 mod launch;
 mod model;
 mod rcfile;
 mod safety;
+mod storage;
 mod store;
 mod ui;
 
