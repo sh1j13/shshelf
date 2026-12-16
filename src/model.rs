@@ -721,6 +721,10 @@ pub struct Health {
     pub missing_interpreter: Option<String>,
     /// Commands declared with `# deps:` that are not on PATH.
     pub missing_deps: Vec<String>,
+    /// All commands declared with `# deps:` paired with whether each is on PATH.
+    /// Pre-computed during scan so UI rendering never re-reads files or walks `$PATH`.
+    #[serde(default)]
+    pub deps: Vec<(String, bool)>,
 }
 
 impl Health {
@@ -759,10 +763,19 @@ pub fn check_health(path: &Path, executable: bool, exists: &dyn Exists) -> Healt
             h.missing_interpreter = Some(sb.binary.clone());
         }
     }
-    h.missing_deps = declared_deps(path)
+    let deps: Vec<(String, bool)> = declared_deps(path)
         .into_iter()
-        .filter(|dep| !exists.exists(dep))
+        .map(|dep| {
+            let ok = exists.exists(&dep);
+            (dep, ok)
+        })
         .collect();
+    h.missing_deps = deps
+        .iter()
+        .filter(|(_, ok)| !ok)
+        .map(|(dep, _)| dep.clone())
+        .collect();
+    h.deps = deps;
     h
 }
 
@@ -966,6 +979,10 @@ mod tests {
         assert!(h.not_executable);
         assert_eq!(h.missing_interpreter, None);
         assert_eq!(h.missing_deps, vec!["definitely-not-installed-xyz"]);
+        assert_eq!(
+            h.deps,
+            vec![("definitely-not-installed-xyz".to_string(), false)]
+        );
         assert!(h.warning().unwrap().contains("执行权限"));
         let _ = std::fs::remove_file(&p);
     }
