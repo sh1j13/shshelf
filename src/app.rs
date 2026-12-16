@@ -705,7 +705,13 @@ impl App {
     pub fn clear_profile(&mut self) {
         self.store.clear_active_profile();
         self.save();
-        self.notify("已停用 profile", false);
+        match self
+            .store
+            .export_env_sh(&self.paths, &self.script_dir, &self.entries)
+        {
+            Ok(_) => self.notify("已停用 profile 并更新 env.sh", false),
+            Err(e) => self.notify(format!("已停用 profile，但更新 env.sh 失败: {e}"), true),
+        }
     }
 
     /// Create a profile from the pending name typed in the prompt.
@@ -727,9 +733,23 @@ impl App {
     }
 
     pub fn delete_profile(&mut self, name: &str) {
+        let was_active = self.store.active_profile.as_deref() == Some(name);
         if self.store.remove_profile(name) {
             self.save();
-            self.notify(format!("已删除 profile '{name}'"), false);
+            if was_active {
+                match self
+                    .store
+                    .export_env_sh(&self.paths, &self.script_dir, &self.entries)
+                {
+                    Ok(_) => self.notify(format!("已删除 profile '{name}' 并更新 env.sh"), false),
+                    Err(e) => self.notify(
+                        format!("已删除 profile '{name}'，但更新 env.sh 失败: {e}"),
+                        true,
+                    ),
+                }
+            } else {
+                self.notify(format!("已删除 profile '{name}'"), false);
+            }
         }
     }
 

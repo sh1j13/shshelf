@@ -1092,14 +1092,43 @@ fn textwrap(s: &str, width: usize) -> Vec<String> {
     out
 }
 
-fn truncate(s: &str, width: usize) -> String {
-    if s.chars().count() <= width {
+pub fn truncate(s: &str, max_width: usize) -> String {
+    if UnicodeWidthStr::width(s) <= max_width {
         return s.to_string();
     }
-    if width <= 1 {
+    if max_width == 0 {
+        return String::new();
+    }
+    if max_width == 1 {
         return "…".to_string();
     }
-    let mut out: String = s.chars().take(width - 1).collect();
+    let budget = max_width - 1;
+    let mut out = String::new();
+    let mut w = 0usize;
+    for ch in s.chars() {
+        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if w + cw > budget {
+            break;
+        }
+        out.push(ch);
+        w += cw;
+    }
     out.push('…');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_respects_display_width() {
+        assert_eq!(truncate("hello", 10), "hello");
+        assert_eq!(truncate("hello world", 5), "hell…");
+        // Each CJK char has display width 2; max_width 5 fits 2 chars (width 4) + '…' (width 1).
+        assert_eq!(truncate("备份数据库脚本", 5), "备份…");
+        assert_eq!(truncate("ab中文cd", 5), "ab中…");
+        assert_eq!(truncate("hello", 1), "…");
+        assert_eq!(truncate("hello", 0), "");
+    }
 }

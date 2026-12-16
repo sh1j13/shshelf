@@ -83,14 +83,17 @@ pub fn shell_quote(s: &str) -> String {
 /// Run in a tmux window without corrupting the active TUI.
 /// - If already inside tmux (`$TMUX` is set): opens a new window in the current session.
 /// - If outside tmux: starts/reuses a detached `shshelf` session and tells the user how to attach.
-pub fn run_tmux(command: &str, title: &str) -> anyhow::Result<String> {
+pub fn run_tmux(command: &str, title: &str, cwd: Option<&Path>) -> anyhow::Result<String> {
     let inside_tmux = std::env::var_os("TMUX").is_some();
     let shell_cmd = format!("{command}; exec bash");
 
     if inside_tmux {
-        let out = std::process::Command::new("tmux")
-            .args(["new-window", "-n", title, "bash", "-lc", &shell_cmd])
-            .output()?;
+        let mut cmd = std::process::Command::new("tmux");
+        cmd.args(["new-window", "-n", title]);
+        if let Some(dir) = cwd {
+            cmd.arg("-c").arg(dir);
+        }
+        let out = cmd.args(["bash", "-lc", &shell_cmd]).output()?;
         if !out.status.success() {
             anyhow::bail!("tmux: {}", String::from_utf8_lossy(&out.stderr).trim());
         }
@@ -103,32 +106,16 @@ pub fn run_tmux(command: &str, title: &str) -> anyhow::Result<String> {
         .map(|s| s.success())
         .unwrap_or(false);
 
-    let args: Vec<&str> = if !have_session {
-        vec![
-            "new-session",
-            "-d",
-            "-s",
-            TMUX_SESSION,
-            "-n",
-            title,
-            "bash",
-            "-lc",
-            &shell_cmd,
-        ]
+    let mut cmd = std::process::Command::new("tmux");
+    if !have_session {
+        cmd.args(["new-session", "-d", "-s", TMUX_SESSION, "-n", title]);
     } else {
-        vec![
-            "new-window",
-            "-t",
-            TMUX_SESSION,
-            "-n",
-            title,
-            "bash",
-            "-lc",
-            &shell_cmd,
-        ]
-    };
-
-    let out = std::process::Command::new("tmux").args(&args).output()?;
+        cmd.args(["new-window", "-t", TMUX_SESSION, "-n", title]);
+    }
+    if let Some(dir) = cwd {
+        cmd.arg("-c").arg(dir);
+    }
+    let out = cmd.args(["bash", "-lc", &shell_cmd]).output()?;
     if !out.status.success() {
         anyhow::bail!("tmux: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -177,17 +164,49 @@ pub fn run_foreground(
     })
 }
 
+/// Split `$EDITOR` / `$VISUAL` into program + extra args, respecting simple
+/// single/double quotes so values like `code --wait` or `"/path/with space" -w` work.
+fn split_editor_command(editor: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in editor.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    parts.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
+}
+
 /// Open a file in `$EDITOR` / `$VISUAL` / `vi`, properly suspending and restoring the TUI.
 pub fn run_editor(terminal: &mut Tui, path: &Path) -> anyhow::Result<()> {
     use ratatui::backend::Backend;
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
         .unwrap_or_else(|_| "vi".to_string());
+    let parts = split_editor_command(&editor);
+    let Some((prog, extra_args)) = parts.split_first() else {
+        anyhow::bail!("$EDITOR 为空");
+    };
 
     terminal.backend_mut().show_cursor()?;
     ratatui::restore();
 
-    let status = std::process::Command::new(&editor).arg(path).status();
+    let status = std::process::Command::new(prog)
+        .args(extra_args)
+        .arg(path)
+        .status();
 
     *terminal = ratatui::init();
     terminal.clear()?;
@@ -296,5 +315,19 @@ mod tests {
             build_command_with_args(&entry, &meta, "", &profile),
             "export PROF_OK=yes ; export GOOD_KEY=ok ; /tmp/test.sh"
         );
+    }
+
+    #[test]
+    fn splits_editor_with_args_and_quotes() {
+        assert_eq!(split_editor_command("nvim"), vec!["nvim"]);
+        assert_eq!(
+            split_editor_command("code --wait --reuse-window"),
+            vec!["code", "--wait", "--reuse-window"]
+        );
+        assert_eq!(
+            split_editor_command("\"/Applications/Sublime Text/subl\" -w"),
+            vec!["/Applications/Sublime Text/subl", "-w"]
+        );
+        assert!(split_editor_command("   ").is_empty());
     }
 }
