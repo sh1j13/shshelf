@@ -178,6 +178,15 @@ pub struct Toast {
     pub born: std::time::Instant,
 }
 
+/// Cached head lines of the currently selected file so rendering does not
+/// re-open and read the script on every terminal redraw.
+#[derive(Debug, Clone)]
+pub struct PreviewCache {
+    pub entry_id: String,
+    /// `None` when the file is binary or unreadable as UTF-8 text.
+    pub lines: Option<Vec<String>>,
+}
+
 pub struct App {
     pub entries: Vec<Entry>,
     pub filtered: Vec<usize>,
@@ -191,6 +200,7 @@ pub struct App {
     pub rc_files: Vec<rcfile::RcFile>,
     pub script_dir: PathBuf,
     pub preview_scroll: u16,
+    pub preview_cache: Option<PreviewCache>,
     pub detail_scroll: u16,
     pub env_selected: usize,
     pub toast: Option<Toast>,
@@ -237,6 +247,7 @@ impl App {
             rc_files: Vec::new(),
             script_dir,
             preview_scroll: 0,
+            preview_cache: None,
             detail_scroll: 0,
             env_selected: 0,
             toast: None,
@@ -283,6 +294,7 @@ impl App {
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
         self.entries = entries;
+        self.preview_cache = None;
         self.refilter();
         Ok(())
     }
@@ -387,6 +399,30 @@ impl App {
         self.current_id()
             .map(|id| self.store.meta(&id))
             .unwrap_or_default()
+    }
+
+    /// Populate `preview_cache` for the currently selected file entry if stale.
+    pub fn ensure_preview_loaded(&mut self) {
+        let Some(entry) = self.current() else {
+            self.preview_cache = None;
+            return;
+        };
+        if !matches!(entry.kind, Kind::Script | Kind::Symlink | Kind::Binary)
+            || !entry.path.is_file()
+        {
+            self.preview_cache = None;
+            return;
+        }
+        if self
+            .preview_cache
+            .as_ref()
+            .is_some_and(|c| c.entry_id == entry.id)
+        {
+            return;
+        }
+        let entry_id = entry.id.clone();
+        let lines = read_preview_head(&entry.path, 120).ok();
+        self.preview_cache = Some(PreviewCache { entry_id, lines });
     }
 
     fn reset_pane_state(&mut self) {
@@ -792,4 +828,19 @@ impl App {
             );
         }
     }
+}
+
+fn read_preview_head(path: &std::path::Path, max_lines: usize) -> std::io::Result<Vec<String>> {
+    use std::io::{BufRead, BufReader};
+    let f = std::fs::File::open(path)?;
+    let reader = BufReader::new(f);
+    let mut out = Vec::new();
+    for line in reader.lines().take(max_lines) {
+        let line = line?;
+        if line.contains('\0') {
+            return Err(std::io::Error::other("binary"));
+        }
+        out.push(line);
+    }
+    Ok(out)
 }

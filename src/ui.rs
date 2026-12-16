@@ -178,8 +178,13 @@ fn kind_color(kind: Kind) -> Color {
     }
 }
 
+fn use_nerd_font() -> bool {
+    static NERD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NERD.get_or_init(|| std::env::var_os("SHSHELF_NERD").is_some())
+}
+
 fn kind_icon(kind: Kind) -> &'static str {
-    if std::env::var_os("SHSHELF_NERD").is_some() {
+    if use_nerd_font() {
         match kind {
             Kind::Script => "󰆍",
             Kind::Symlink => "󰌷",
@@ -290,11 +295,13 @@ fn draw_list(f: &mut Frame, app: &App, area: Rect) {
     f.render_stateful_widget(list, inner, &mut state);
 }
 
-fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
+fn draw_preview(f: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == Focus::Preview;
     let block = panel("preview", focused);
     let inner = block.inner(area);
     f.render_widget(block, area);
+
+    app.ensure_preview_loaded();
 
     let Some(entry) = app.current() else {
         f.render_widget(
@@ -422,19 +429,19 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
             "内容预览（h/l 切到此栏后 j/k 滚动）",
             Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
         )));
-        match read_head(&entry.path, 120) {
-            Ok(text) => {
-                for (idx, l) in text.lines().enumerate() {
+        match app.preview_cache.as_ref().and_then(|c| c.lines.as_ref()) {
+            Some(preview_lines) => {
+                for (idx, l) in preview_lines.iter().enumerate() {
                     lines.push(Line::from(vec![
                         Span::styled(
                             format!("{:>3} │ ", idx + 1),
                             Style::default().fg(Color::Rgb(0x45, 0x47, 0x5a)),
                         ),
-                        Span::styled(l.to_string(), Style::default().fg(MUTED)),
+                        Span::styled(l.as_str(), Style::default().fg(MUTED)),
                     ]));
                 }
             }
-            Err(_) => lines.push(Line::from(Span::styled(
+            None => lines.push(Line::from(Span::styled(
                 "  (二进制文件，无法文本预览)",
                 Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
             ))),
@@ -447,22 +454,6 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
             .wrap(Wrap { trim: false }),
         inner,
     );
-}
-
-fn read_head(path: &std::path::Path, max_lines: usize) -> std::io::Result<String> {
-    use std::io::{BufRead, BufReader};
-    let f = std::fs::File::open(path)?;
-    let reader = BufReader::new(f);
-    let mut out = String::new();
-    for line in reader.lines().take(max_lines) {
-        let line = line?;
-        if line.contains('\0') {
-            return Err(std::io::Error::other("binary"));
-        }
-        out.push_str(&line);
-        out.push('\n');
-    }
-    Ok(out)
 }
 
 fn draw_details(f: &mut Frame, app: &App, area: Rect) {
@@ -607,20 +598,20 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::raw(""));
     }
 
-    // Declared dependencies, annotated with whether they are present.
-    let deps = crate::model::declared_deps(&entry.path);
-    if !deps.is_empty() {
+    // Declared dependencies, pre-checked during scan so drawing stays I/O-free.
+    if !entry.health.deps.is_empty() {
         lines.push(Line::from(Span::styled(
             "依赖 (# deps:)",
             Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
         )));
-        let spans: Vec<Span> = deps
+        let spans: Vec<Span> = entry
+            .health
+            .deps
             .iter()
-            .map(|d| {
-                let ok = crate::model::command_exists(d);
+            .map(|(d, ok)| {
                 Span::styled(
-                    format!(" {d}{} ", if ok { "" } else { " ✗" }),
-                    Style::default().fg(if ok { OK } else { ERR }).bg(BG_PANEL),
+                    format!(" {d}{} ", if *ok { "" } else { " ✗" }),
+                    Style::default().fg(if *ok { OK } else { ERR }).bg(BG_PANEL),
                 )
             })
             .collect();
