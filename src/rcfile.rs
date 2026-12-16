@@ -133,12 +133,7 @@ fn strip_quotes(s: &str) -> String {
 }
 
 fn is_ident(s: &str) -> bool {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    crate::model::is_valid_env_key(s)
 }
 
 fn is_env_ident(s: &str) -> bool {

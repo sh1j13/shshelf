@@ -22,13 +22,18 @@ pub fn build_command_with_args(
 ) -> String {
     let mut env_prefix = String::new();
     // Profile variables come first so a per-entry variable of the same name
-    // wins (it is exported later).
+    // wins (it is exported later). Skip invalid identifiers defensively in case
+    // store.json was hand-edited.
     for (k, v) in profile_vars {
-        if !k.is_empty() {
+        if crate::model::is_valid_env_key(k) {
             env_prefix.push_str(&format!("export {}={} ; ", k, shell_quote(v)));
         }
     }
-    for e in meta.env.iter().filter(|e| e.enabled && !e.key.is_empty()) {
+    for e in meta
+        .env
+        .iter()
+        .filter(|e| e.enabled && crate::model::is_valid_env_key(&e.key))
+    {
         env_prefix.push_str(&format!("export {}={} ; ", e.key, shell_quote(&e.value)));
     }
 
@@ -246,6 +251,50 @@ mod tests {
         assert_eq!(
             build_command(&entry, &meta),
             "export A=1 ; '/tmp/my script.sh'"
+        );
+    }
+
+    #[test]
+    fn build_command_skips_invalid_env_keys() {
+        let entry = Entry {
+            id: "script:test".into(),
+            name: "test.sh".into(),
+            kind: Kind::Script,
+            path: PathBuf::from("/tmp/test.sh"),
+            origin: None,
+            executable: true,
+            in_path: false,
+            size: 10,
+            modified: None,
+            path_dir: None,
+            source: Source::ScriptDir(PathBuf::from("/tmp")),
+            auto_note: None,
+            line_no: None,
+            raw_def: None,
+            health: Default::default(),
+        };
+        let meta = Meta {
+            env: vec![
+                EnvVar {
+                    key: "GOOD_KEY".into(),
+                    value: "ok".into(),
+                    enabled: true,
+                },
+                EnvVar {
+                    key: "BAD; echo pwned".into(),
+                    value: "1".into(),
+                    enabled: true,
+                },
+            ],
+            ..Default::default()
+        };
+        let profile = vec![
+            ("PROF_OK".into(), "yes".into()),
+            ("1INVALID".into(), "no".into()),
+        ];
+        assert_eq!(
+            build_command_with_args(&entry, &meta, "", &profile),
+            "export PROF_OK=yes ; export GOOD_KEY=ok ; /tmp/test.sh"
         );
     }
 }

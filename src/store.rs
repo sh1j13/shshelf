@@ -225,7 +225,10 @@ impl Store {
             if !p.description.trim().is_empty() {
                 out.push_str(&format!("# {}\n", p.description));
             }
-            let vars: Vec<_> = p.active_vars().collect();
+            let vars: Vec<_> = p
+                .active_vars()
+                .filter(|v| crate::model::is_valid_env_key(&v.key))
+                .collect();
             if vars.is_empty() {
                 out.push_str("#（该 profile 还没有变量）\n");
             }
@@ -242,7 +245,7 @@ impl Store {
             let enabled: Vec<_> = meta
                 .env
                 .iter()
-                .filter(|v| v.enabled && !v.key.is_empty())
+                .filter(|v| v.enabled && crate::model::is_valid_env_key(&v.key))
                 .collect();
             if enabled.is_empty() {
                 continue;
@@ -957,9 +960,13 @@ mod profile_trash_tests {
     fn trash_refuses_outside_project() {
         let (_root, paths) = setup("outside");
         let mut store = Store::default();
-        let err = store.trash_file(&paths, Path::new("/etc/hostname"));
+        let outside =
+            std::env::temp_dir().join(format!("shshelf-outside-{}.txt", std::process::id()));
+        std::fs::write(&outside, "keep").unwrap();
+        let err = store.trash_file(&paths, &outside);
         assert!(err.is_err());
-        assert!(Path::new("/etc/hostname").exists(), "系统文件未被动");
+        assert!(outside.exists(), "项目外文件未被动");
+        let _ = std::fs::remove_file(&outside);
         assert!(store.trash.is_empty());
     }
 
@@ -1010,5 +1017,35 @@ mod profile_trash_tests {
         // The newcomer is untouched; the trashed copy still exists.
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "newcomer");
         assert!(paths.trash_dir.join(&item.id).exists());
+    }
+
+    #[test]
+    fn export_env_sh_skips_invalid_env_keys() {
+        let (root, paths) = setup("invalid-key");
+        let mut store = Store::default();
+        store.ensure_profile("dev");
+        store.set_profile_vars(
+            "dev",
+            vec![
+                crate::model::EnvVar {
+                    key: "VALID_VAR".into(),
+                    value: "1".into(),
+                    enabled: true,
+                },
+                crate::model::EnvVar {
+                    key: "BAD; rm -rf /".into(),
+                    value: "2".into(),
+                    enabled: true,
+                },
+            ],
+        );
+        store.set_active_profile("dev");
+
+        let out = store
+            .export_env_sh(&paths, &root.join("scripts"), &[])
+            .unwrap();
+        let text = std::fs::read_to_string(out).unwrap();
+        assert!(text.contains("export VALID_VAR=1"));
+        assert!(!text.contains("rm -rf"));
     }
 }

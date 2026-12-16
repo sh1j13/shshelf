@@ -600,6 +600,11 @@ impl App {
                 let key = input.text.trim().to_string();
                 if key.is_empty() {
                     self.notify("变量名不能为空", true);
+                } else if !model::is_valid_env_key(&key) {
+                    self.notify(
+                        "变量名不合法（仅允许字母、数字和下划线，且不能以数字开头）",
+                        true,
+                    );
                 } else {
                     self.pending_env_key = Some(key);
                     self.mode = Mode::Input(Input {
