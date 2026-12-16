@@ -617,6 +617,14 @@ fn commit_env(app: &mut App, input: Input) {
                 app.mode = Mode::Normal;
                 return;
             }
+            if !crate::model::is_valid_env_key(&key_name) {
+                app.notify(
+                    "变量名不合法（仅允许字母、数字和下划线，且不能以数字开头）",
+                    true,
+                );
+                app.mode = Mode::Normal;
+                return;
+            }
             app.pending_env_key = Some(key_name);
             app.mode = Mode::Input(Input {
                 kind: InputKind::EnvValue,

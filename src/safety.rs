@@ -100,19 +100,31 @@ impl Guard {
 
     /// True if `path` lies inside any permitted root after resolution.
     pub fn allows(&self, path: &Path) -> bool {
-        let resolved = self.resolve(path);
-        self.roots.iter().any(|root| {
-            let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
-            resolved.starts_with(&root)
-        })
+        let Some(resolved) = self.resolve(path) else {
+            return false;
+        };
+        self.roots
+            .iter()
+            .any(|root| self.resolve(root).is_some_and(|r| resolved.starts_with(&r)))
     }
 
-    /// Resolve symlinks in the parent chain so `..` and links cannot escape.
+    /// Resolve symlinks in both the parent chain and the final path component
+    /// so `..` and symlinks (including dangling ones) cannot escape.
     ///
     /// A relative path is first anchored at the current directory and
     /// lexically normalized, because `canonicalize` alone cannot resolve `..`
     /// when the intermediate directories do not exist.
-    fn resolve(&self, path: &Path) -> PathBuf {
+    fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        self.resolve_inner(path, 0)
+    }
+
+    fn resolve_inner(&self, path: &Path, depth: u8) -> Option<PathBuf> {
+        // Cap symlink recursion so cyclic links fail closed instead of looping.
+        const MAX_SYMLINK_DEPTH: u8 = 32;
+        if depth > MAX_SYMLINK_DEPTH {
+            return None;
+        }
+
         let absolute = if path.is_absolute() {
             path.to_path_buf()
         } else {
@@ -144,7 +156,26 @@ impl Guard {
             out.push(f);
         }
         // Final lexical pass catches any `..` introduced by the join above.
-        lexical_normalize(&out)
+        let out = lexical_normalize(&out);
+
+        // If the leaf itself is a symlink, follow it so writes/chmod cannot
+        // punch through a workspace link to an outside target (even if dangling).
+        if let Ok(meta) = std::fs::symlink_metadata(&out) {
+            if meta.file_type().is_symlink() {
+                if let Ok(canon) = std::fs::canonicalize(&out) {
+                    return Some(canon);
+                }
+                let target = std::fs::read_link(&out).ok()?;
+                let next = if target.is_absolute() {
+                    target
+                } else {
+                    out.parent().map(|p| p.join(&target)).unwrap_or(target)
+                };
+                return self.resolve_inner(&next, depth + 1);
+            }
+        }
+
+        Some(out)
     }
 
     pub fn write(&self, path: &Path, contents: &[u8]) -> Result<(), Denied> {
@@ -187,7 +218,9 @@ impl Guard {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "store".to_string());
-        let tmp = parent.join(format!(".{name}.tmp-{}", std::process::id()));
+        static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
 
         let result = (|| -> std::io::Result<()> {
             use std::io::Write;
@@ -622,5 +655,73 @@ mod tests {
         let g = Guard::new(root.to_path_buf());
         let err = g.remove_tree(Path::new("/tmp"));
         assert!(err.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_through_external_symlink_is_denied() {
+        let root = tmp_root("sym-escape-write");
+        let outside = tmp_root("sym-escape-outside");
+        let target = outside.join("secret.txt");
+        std::fs::write(&target, "original").unwrap();
+
+        let link = root.join("sneaky.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let g = Guard::new(root.to_path_buf());
+        assert!(!g.allows(&link));
+        assert!(g.write(&link, b"pwned").is_err());
+        assert!(g.write_atomic(&link, b"pwned").is_err());
+        assert!(g.set_executable(&link).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_through_dangling_external_symlink_is_denied() {
+        let root = tmp_root("sym-dangling-write");
+        let outside = tmp_root("sym-dangling-outside");
+        let target = outside.join("should-not-be-created.txt");
+
+        let link = root.join("dangling.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let g = Guard::new(root.to_path_buf());
+        assert!(!g.allows(&link));
+        assert!(g.write(&link, b"pwned").is_err());
+        assert!(!target.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cyclic_symlink_fails_closed() {
+        let root = tmp_root("sym-cycle");
+        let a = root.join("a");
+        let b = root.join("b");
+        std::os::unix::fs::symlink(&b, &a).unwrap();
+        std::os::unix::fs::symlink(&a, &b).unwrap();
+
+        let g = Guard::new(root.to_path_buf());
+        assert!(!g.allows(&a));
+        assert!(g.write(&a, b"x").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn allows_uncreated_root_under_symlinked_ancestor() {
+        let base = tmp_root("sym-ancestor-base");
+        let real_parent = base.join("real");
+        std::fs::create_dir_all(&real_parent).unwrap();
+        let sym_parent = base.join("alias");
+        std::os::unix::fs::symlink(&real_parent, &sym_parent).unwrap();
+
+        // The root itself does not exist yet, and lives under a symlinked
+        // ancestor (the same situation as /var -> /private/var on macOS).
+        let uncreated_root = sym_parent.join("workspace");
+        let g = Guard::new(uncreated_root.clone());
+        let child = uncreated_root.join("store");
+        assert!(g.allows(&child));
+        g.create_dir(&child).unwrap();
+        assert!(child.is_dir());
     }
 }

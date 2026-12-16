@@ -139,6 +139,19 @@ fn yes() -> bool {
     true
 }
 
+/// True if `s` is a valid POSIX shell variable identifier (`[A-Za-z_][A-Za-z0-9_]*`).
+///
+/// Used before interpolating a variable name into `export NAME=...` so a typo
+/// or crafted key cannot break shell syntax or inject commands.
+pub fn is_valid_env_key(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// A named set of environment variables, switched as a unit.
 ///
 /// `dev` and `prod` are the common case, but any name works. Exactly one
@@ -985,6 +998,19 @@ mod tests {
     fn formats_human_size() {
         assert_eq!(human_size(512), "512B");
         assert_eq!(human_size(2048), "2.0K");
+    }
+
+    #[test]
+    fn validates_posix_env_keys() {
+        assert!(is_valid_env_key("PATH"));
+        assert!(is_valid_env_key("_PRIVATE_1"));
+        assert!(is_valid_env_key("a1_b2"));
+        assert!(!is_valid_env_key(""));
+        assert!(!is_valid_env_key("1ABC"));
+        assert!(!is_valid_env_key("FOO=bar"));
+        assert!(!is_valid_env_key("FOO; rm -rf /"));
+        assert!(!is_valid_env_key("FOO$(id)"));
+        assert!(!is_valid_env_key("FOO-BAR"));
     }
 }
 
