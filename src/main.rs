@@ -158,7 +158,7 @@ fn main() -> anyhow::Result<()> {
         for e in all {
             println!(
                 "{:<26} {:<8} {:<6} {:<10} {}",
-                truncate(&e.name, 26),
+                ui::truncate(&e.name, 26),
                 e.kind.label(),
                 if e.in_path { "✓" } else { "✗" },
                 e.source.label(),
@@ -184,13 +184,4 @@ fn default_script_dir() -> PathBuf {
         .ok()
         .map(|d| d.join("scripts"))
         .unwrap_or_else(|| PathBuf::from("scripts"))
-}
-
-fn truncate(s: &str, width: usize) -> String {
-    if s.chars().count() <= width {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(width.saturating_sub(1)).collect();
-    out.push('…');
-    out
 }

@@ -420,7 +420,7 @@ fn run_current_with_args(
                 return Ok(());
             }
             let started = std::time::Instant::now();
-            match launch::run_tmux(&command, &entry.name) {
+            match launch::run_tmux(&command, &entry.name, app.cwd.as_deref()) {
                 Ok(msg) => {
                     // A detached tmux run has no exit code we can observe, so
                     // record it as in-flight rather than claiming success.
