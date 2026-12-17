@@ -1,6 +1,6 @@
 [package]
 name = "shshelf"
-version = "1.4.1"
+version = "1.4.2"
 edition = "2024"
 rust-version = "1.85"
 description = "Terminal manager for shell scripts and environment variables, with a Yazi-style 3-pane TUI"

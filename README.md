@@ -12,7 +12,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-lightgrey?style=flat-square)](#installation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-[**English**](#english) · [**简体中文**](#简体中文)
+[**English**](#english) · [**简体中文**](#简体中文) · [**User Guide / 使用手册**](GUIDE.md) · [**Security**](SECURITY.md)
 
 <br/>
 

@@ -4,6 +4,20 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.2] - 2026-12-17
+
+### Security
+
+- **环境变量 `--secret` 输入加固**：`shshelf env add <key> --secret` 与更新敏感变量的 `shshelf env set` 禁止通过命令行位置参数传入明文，强制使用无回显交互输入或 `--stdin`/`--prompt`，且错误输出绝不回显敏感值。
+- **终端回显失败关闭**：`EchoGuard::disable()` 改为先保存 `stty -g` 状态并返回 `Result`，当无法关闭终端回显时直接中止读取（Fail-Closed），退出时恢复原终端设置。
+
+### Added & Improved
+
+- **插件信任管理命令与列表增强**：新增 `shshelf plugin trust <name> [--yes]`、`shshelf plugin untrust <name>`、`shshelf plugin verify <name>`；`shshelf plugin list` 展示来源、文字信任状态、SHA-256 摘要前缀、最近执行结果与规范路径。
+- **Doctor 环境与安全诊断报告**：`shshelf doctor` 新增 `[PASS]`/`[WARN]`/`[FAIL]`/`[SKIP]` 分级环境与安全诊断（版本平台、`$SHELL`、敏感文件 `0600` 权限检查、系统密钥环状态、已信任插件 SHA-256 完整性校验与修复建议）。
+- **Compose 扫描与测试覆盖强化**：Compose 静态风险扫描附带 `[service]` 上下文并提示未展开的 YAML 锚点/别名/合并语法（`&` / `*` / `<<:`）；补充 Guard 中间目录并发切换测试与只读 `store/` 恢复异常测试。
+- **用户手册**：新增 [GUIDE.md](./GUIDE.md) 涵盖快速入门、Managed/Indexed 边界、五类资产管理、Profile 与多 Shell 集成、插件开发与故障排查。
+
 ## [1.4.1] - 2026-12-17
 
 ### Added

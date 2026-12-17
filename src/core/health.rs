@@ -69,7 +69,9 @@ pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<Env
             level: CheckLevel::Skip,
             name: "shell",
             detail: "未检测到 $SHELL 环境变量".to_string(),
-            suggestion: Some("如需 Shell 集成，可运行 `shshelf profile init` 生成加载器".to_string()),
+            suggestion: Some(
+                "如需 Shell 集成，可运行 `shshelf profile init` 生成加载器".to_string(),
+            ),
         }),
     }
 
@@ -87,7 +89,11 @@ pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<Env
         {
             use std::os::unix::fs::PermissionsExt;
             let mut loose_files = Vec::new();
-            for path in [assets_file, workspace.env_sh_file(), workspace.env_fish_file()] {
+            for path in [
+                assets_file,
+                workspace.env_sh_file(),
+                workspace.env_fish_file(),
+            ] {
                 if let Ok(meta) = std::fs::metadata(&path) {
                     let mode = meta.permissions().mode() & 0o777;
                     if mode & 0o077 != 0 {
@@ -137,7 +143,8 @@ pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<Env
             name: "keyring",
             detail: format!("系统密钥环不可用: {}", backend.label()),
             suggestion: Some(
-                "如需使用 secret:// 凭据引用，Linux 请安装 libsecret-tools (secret-tool)".to_string(),
+                "如需使用 secret:// 凭据引用，Linux 请安装 libsecret-tools (secret-tool)"
+                    .to_string(),
             ),
         });
     }
@@ -530,8 +537,8 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir()
-            .join(format!("shshelf-doctor-env-{}-{n}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("shshelf-doctor-env-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let ws = Workspace::at(root.clone());
         ws.init().unwrap();
@@ -541,7 +548,9 @@ mod tests {
         let mut data = WorkspaceData::new();
         // Record a trusted plugin pointing to a file we then tamper with.
         let plug_path = ws.plugins_dir().join("shshelf-demo");
-        ws.guard().write(&plug_path, b"#!/bin/sh\necho v1\n").unwrap();
+        ws.guard()
+            .write(&plug_path, b"#!/bin/sh\necho v1\n")
+            .unwrap();
         let orig_hash = crate::plugins::file_sha256_hex(&plug_path).unwrap();
         let info = crate::plugins::PluginInfo {
             name: "demo".into(),
@@ -554,27 +563,34 @@ mod tests {
 
         // Initially permissions are 0600 and plugin matches -> both PASS.
         let ok_checks = check_environment(&ws, &data);
-        assert!(ok_checks
-            .iter()
-            .any(|c| c.name == "permissions" && c.level == CheckLevel::Pass));
-        assert!(ok_checks
-            .iter()
-            .any(|c| c.name == "plugins" && c.level == CheckLevel::Pass));
+        assert!(
+            ok_checks
+                .iter()
+                .any(|c| c.name == "permissions" && c.level == CheckLevel::Pass)
+        );
+        assert!(
+            ok_checks
+                .iter()
+                .any(|c| c.name == "plugins" && c.level == CheckLevel::Pass)
+        );
 
         // Loosen assets.json permissions to 0644 and tamper with plugin -> both WARN.
-        std::fs::set_permissions(ws.assets_file(), std::fs::Permissions::from_mode(0o644))
-            .unwrap();
+        std::fs::set_permissions(ws.assets_file(), std::fs::Permissions::from_mode(0o644)).unwrap();
         ws.guard()
             .write(&plug_path, b"#!/bin/sh\necho tampered\n")
             .unwrap();
 
         let warn_checks = check_environment(&ws, &data);
-        assert!(warn_checks
-            .iter()
-            .any(|c| c.name == "permissions" && c.level == CheckLevel::Warn));
-        assert!(warn_checks
-            .iter()
-            .any(|c| c.name == "plugins" && c.level == CheckLevel::Warn));
+        assert!(
+            warn_checks
+                .iter()
+                .any(|c| c.name == "permissions" && c.level == CheckLevel::Warn)
+        );
+        assert!(
+            warn_checks
+                .iter()
+                .any(|c| c.name == "plugins" && c.level == CheckLevel::Warn)
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
