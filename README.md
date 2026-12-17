@@ -235,18 +235,37 @@ tests/
 
 ---
 
-## 🤝 Contributing & License
+## 🤝 Contributing
 
-Issues and PRs are welcome! Before submitting, please make sure all four CI gates pass:
+Contributions of all kinds are welcome — bug reports, feature ideas, new themes, translations, and pull requests!
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
-cargo build --release
-```
+- 🐛 **Found a bug?** Open a [Bug Report](https://github.com/sh1j13/shshelf/issues/new?template=bug_report.md) with `shshelf --version`, your OS/terminal, and reproduction steps (please redact secrets or private rc contents).
+- 💡 **Have an idea?** Start a [Feature Request](https://github.com/sh1j13/shshelf/issues/new?template=feature_request.md).
+- 🔧 **Submitting a PR?**
+  1. Fork the repository and create a topic branch (`git checkout -b feat/my-change`).
+  2. Keep every filesystem write inside [`safety::Guard`](src/safety.rs) with a boundary test, keep tests host-independent, and keep `ui::draw` strictly read-only.
+  3. Verify all four CI gates pass locally:
+     ```bash
+     cargo fmt --all -- --check
+     cargo clippy --all-targets -- -D warnings
+     cargo test --all-targets
+     cargo build --release
+     ```
+  4. Open a pull request describing *what* changed and *why*.
 
-Licensed under the [MIT License](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full contributor guide.
+
+---
+
+## 📄 License
+
+**shshelf** is open-source software licensed under the **[MIT License](LICENSE)** — `Copyright (c) 2026 5h1j13`.
+
+| Permitted | Conditions | Limitations |
+|---|---|---|
+| ✅ Commercial use, modification, distribution, private use | ℹ️ Include the copyright & license notice | ⚠️ Provided *"as is"*, without warranty or liability |
+
+See the full text in [LICENSE](LICENSE).
 
 ---
 ---
@@ -422,15 +441,38 @@ source /你的工作空间路径/shshelf-workspace/init.fish
 
 ---
 
-## 🤝 参与贡献 & 许可证
+## 🤝 贡献指南
 
-欢迎提交 Issue 和 Pull Request！提交前请确保四道 CI 门禁全部通过：
+非常欢迎任何形式的贡献 —— 包括问题反馈、功能建议、新主题配色、文档完善与代码 PR！
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
-cargo build --release
-```
+- 🐛 **反馈 Bug**：前往 [提交 Bug Report](https://github.com/sh1j13/shshelf/issues/new?template=bug_report.md)，附上 `shshelf --version`、操作系统与终端类型及复现步骤（请勿粘贴真实密钥或私人 rc 配置）。
+- 💡 **功能建议**：前往 [提交 Feature Request](https://github.com/sh1j13/shshelf/issues/new?template=feature_request.md) 讨论需求与设计。
+- 🔧 **提交 Pull Request**：
+  1. Fork 本仓库并创建特性分支（`git checkout -b feat/my-change`）。
+  2. 遵守项目核心约定：所有文件写入必须经过 [`safety::Guard`](src/safety.rs) 并附带越界测试；单元测试不依赖宿主机环境；`ui::draw` 保持纯只读渲染。
+  3. 提交前确保本地四道 CI 门禁全部通过：
+     ```bash
+     cargo fmt --all -- --check
+     cargo clippy --all-targets -- -D warnings
+     cargo test --all-targets
+     cargo build --release
+     ```
+  4. 发起 Pull Request，简明说明改动内容与原因。
 
-本项目基于 [MIT License](LICENSE) 开源。
+更多细节请参阅完整的 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+---
+
+## 📄 开源许可证
+
+**shshelf** 基于 **[MIT License](LICENSE)** 开源发布 — `Copyright (c) 2026 5h1j13`。
+
+| 允许 | 条件 | 声明 |
+|---|---|---|
+| ✅ 商业使用、修改、分发、私人使用 | ℹ️ 保留原始版权与许可声明 | ⚠️ 按"原样"提供，不附带任何明示或暗示担保 |
+
+完整许可条款请参阅 [LICENSE](LICENSE)。
+
+<div align="center">
+<sub>如果 <b>shshelf</b> 帮你理清了散落的脚本与环境，欢迎点一颗 ⭐ Star 支持一下！</sub>
+</div>
