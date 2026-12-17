@@ -1593,9 +1593,9 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
             Ok(())
         }
         "run" => {
-            let name = rest
-                .first()
-                .context("用法: shshelf plugin run <name> [--restricted] [--trust|--yes] [args...]")?;
+            let name = rest.first().context(
+                "用法: shshelf plugin run <name> [--restricted] [--trust|--yes] [args...]",
+            )?;
             let mut auto_trust = false;
             let mut exec_mode = plugins::ExecutionMode::Normal;
             let mut idx = 1;

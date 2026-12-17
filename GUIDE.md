@@ -124,6 +124,7 @@ shshelf compose logs my-stack --tail 50
 
 ```bash
 shshelf profile status
+shshelf profile check [prod]             # 校验 Profile 存在性、变量名、重复项与 secret:// 引用
 shshelf profile diff dev prod            # 敏感值默认脱敏为 ••••••••
 shshelf profile diff dev prod --reveal   # 显式查看差异明文
 ```
@@ -153,7 +154,7 @@ shshelf plugin list                     # 展示来源、信任状态、SHA-256 
 shshelf plugin verify <name>            # 核对规范路径与完整 SHA-256（篡改时返回非零退出码）
 shshelf plugin trust <name> [--yes]     # 预先信任插件
 shshelf plugin untrust <name>           # 撤销信任
-shshelf plugin run <name> [--trust] -- [args...]
+shshelf plugin run <name> [--restricted] [--trust] -- [args...]
 shshelf plugin history                  # 查看最近执行记录
 ```
 

@@ -4,6 +4,26 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] - 2026-12-17
+
+**Stability & Developer Experience** 正式版本：聚焦插件执行安全、结构化 Compose YAML 解析、六大领域 Doctor 诊断中心、Profile 一致性校验与发布工程自动化门禁。
+
+### Security & Reliability
+
+- **插件执行安全增强（`src/plugins.rs`）**：
+  - 执行前改为 fd 锚定读取与 SHA-256 校验，核对 `(dev, ino)` 文件身份，并拒绝具有全局可写权限（`o+w`）的插件文件。
+  - 新增可选 Linux `--restricted` 受限执行原型（基于 Bubblewrap `bwrap` 只读根挂载 + `--unshare-net`）；当 `bwrap` 不可用或处于非 Linux 平台时一律失败关闭，绝不静默降级为普通权限。
+  - 支持读取可选伴随元数据清单 `<plugin>.manifest.json`，并在 `shshelf plugin verify` 中明确区分“清单元数据”与“未签名（仅 SHA-256 内容校验）”。
+- **Docker Compose 结构化解析与四级风险扫描（`src/assets/compose.rs`）**：
+  - 引入纯 Rust 解析库 `yaml-rust2`，建立与底层库解耦的内部模型 `ComposeProject` / `ComposeService`，原生支持 YAML 1.2 锚点/别名、`<<:` 合并键展开、多行字符串与长语法 volumes，解析全程只读不修改原始文件。
+  - 风险分类升级为 `CRITICAL` / `HIGH` / `WARN` / `INFO`（覆盖 `privileged`、`docker.sock`、敏感宿主机挂载、`network_mode: host`、`cap_add`、`security_opt: unconfined`、明文敏感 env、`user: root`、`:latest` 镜像与 YAML 语法错误），`HIGH`/`CRITICAL` 项在 `compose up` 前强制确认或 `--yes`。
+
+### Added & Improved
+
+- **Doctor 六大领域诊断中心（`src/core/health.rs`）**：`shshelf doctor` 扩展覆盖 **Workspace**（含 `.tmp-`/`.staging-` 残留与 `0600` 权限）、**Profile**、**Shell Loader**、**Secret 引用**（绝不输出明文）、**Plugin** 与 **Compose** 六大领域，默认严格只读并提供逐条修复建议。
+- **Profile 一致性校验（`shshelf profile check`）**：校验 Profile 存在性、变量名合法性、重复定义、`secret://` 引用格式与当前终端同步状态。
+- **发布工程与 CI 门禁（`.github/workflows/`、`deny.toml`）**：Release workflow 增加 Tag 与 `Cargo.toml` 版本一致性硬门禁、原生平台 Smoke Test、自动从 `CHANGELOG.md` 提取发布说明并打包 `GUIDE.md`/`SECURITY.md`；CI 接入 `cargo-audit` 与 `cargo-deny`。
+
 ## [1.4.2] - 2026-12-17
 
 ### Security

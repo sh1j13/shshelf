@@ -266,13 +266,20 @@ pub fn build_restricted_argv_with(
 
 /// Execute a verified plugin by canonical path after fd-anchored SHA-256
 /// verification and file-identity checks.
+#[cfg(test)]
 pub fn run_verified_plugin(
     workspace: &Workspace,
     plugin: &PluginInfo,
     expected_sha256: &str,
     args: &[String],
 ) -> anyhow::Result<PluginRunRecord> {
-    run_verified_plugin_with_mode(workspace, plugin, expected_sha256, args, ExecutionMode::Normal)
+    run_verified_plugin_with_mode(
+        workspace,
+        plugin,
+        expected_sha256,
+        args,
+        ExecutionMode::Normal,
+    )
 }
 
 /// Execute a verified plugin in the requested [`ExecutionMode`].

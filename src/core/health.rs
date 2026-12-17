@@ -382,7 +382,9 @@ pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<Env
                 level: CheckLevel::Fail,
                 name: "compose",
                 detail: format!("{} 个 Compose 配置文件存在 YAML 解析错误", parse_errors),
-                suggestion: Some("运行 `shshelf compose check <name>` 查看具体解析错误".to_string()),
+                suggestion: Some(
+                    "运行 `shshelf compose check <name>` 查看具体解析错误".to_string(),
+                ),
             });
         } else if high_risks > 0 {
             checks.push(EnvCheck {

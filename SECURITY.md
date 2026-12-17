@@ -4,8 +4,9 @@
 
 | Version | Supported |
 |---|---|
-| `1.4.x` | ✅ Active security fixes |
-| `< 1.4.0` | ⚠️ Upgrade to `1.4.x` |
+| `1.5.x` | ✅ Active security fixes |
+| `1.4.x` | ⚠️ Upgrade to `1.5.x` |
+| `< 1.4.0` | ❌ Unsupported |
 
 ---
 
@@ -33,14 +34,16 @@
 
 ### 3. Plugins
 
-- Executable plugins (`shshelf-*` in `<workspace>/plugins/` or `$PATH`) execute with the **current user's full privileges** (no OS sandbox).
+- Executable plugins (`shshelf-*` in `<workspace>/plugins/` or `$PATH`) execute with the **current user's full privileges** in normal mode.
 - First-time execution — or any change to a plugin's canonical path or SHA-256 content digest — requires explicit user confirmation (or `--trust` in non-interactive mode).
-- `shshelf` re-verifies the plugin's canonical path and SHA-256 right before spawning, provides explicit `plugin trust` / `plugin untrust` / `plugin verify` management commands, and records execution history (`shshelf plugin history`).
+- Before spawning, `shshelf` opens the canonical file, verifies it is a regular non-world-writable file (`o-w`), hashes directly from the open file descriptor, and re-checks `(st_dev, st_ino)` identity on Unix. Note: on POSIX systems without kernel-enforced `fexecve` for scripts, a narrow TOCTOU window remains if an attacker already holds write privileges to the same user's directories.
+- **Optional `--restricted` mode (Linux prototype)**: `shshelf plugin run <name> --restricted` runs the plugin inside Linux Bubblewrap (`bwrap --ro-bind / / --unshare-net --die-with-parent`). If `bwrap` is unavailable or on non-Linux platforms (including macOS), `--restricted` **fails closed** and never silently downgrades to normal privileges.
+- **Trust vs. Signatures**: Companion `<plugin>.manifest.json` metadata is informational only; `shshelf plugin verify` explicitly marks plugins as unsigned (SHA-256 content verification only).
 
 ### 4. Docker Compose Static Risk Warnings
 
-- `shshelf compose check` and `shshelf compose up` statically scan Compose files for `privileged: true`, Docker socket mounts, sensitive host bind mounts, `network_mode: host`, plaintext likely-secret environment variables, and unexpanded YAML anchor/alias/merge syntax (`&`, `*`, `<<:`), attaching service context to findings.
-- High-risk findings require explicit confirmation (or `--yes`) before running `docker compose up`.
+- `shshelf compose check` and `shshelf compose up` parse Compose files using `yaml-rust2` (including YAML anchors/aliases and `<<:` merge keys, strictly read-only) and classify static risks into `CRITICAL`, `HIGH`, `WARN`, and `INFO` (`privileged: true`, Docker socket mounts, sensitive host bind mounts, `network_mode: host`, dangerous `cap_add`, unconfined `security_opt`, plaintext likely-secret environment variables, `user: root/0`, unpinned `:latest` images, and YAML syntax errors).
+- `HIGH` and `CRITICAL` findings require explicit confirmation (or `--yes`) before running `docker compose up`.
 - **Limitation**: This is a lightweight static advisory check, not a full container security audit.
 
 ---

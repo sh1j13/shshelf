@@ -79,8 +79,8 @@ pub fn find_compose_files(dir: &Path) -> Vec<PathBuf> {
 /// model using `yaml-rust2`, including YAML 1.2 anchors/aliases and `<<:` merge
 /// keys. Never modifies the original YAML content.
 pub fn parse_compose_project(content: &str) -> anyhow::Result<ComposeProject> {
-    let docs = YamlLoader::load_from_str(content)
-        .map_err(|e| anyhow::anyhow!("YAML 解析失败: {e}"))?;
+    let docs =
+        YamlLoader::load_from_str(content).map_err(|e| anyhow::anyhow!("YAML 解析失败: {e}"))?;
     let Some(doc) = docs.first() else {
         return Ok(ComposeProject::default());
     };

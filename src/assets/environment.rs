@@ -300,7 +300,9 @@ pub fn check_profile_consistency(
                 report.errors.push(format!("无效的变量名: {}", v.key));
             }
             if !seen_keys.insert(v.key.clone()) {
-                report.warnings.push(format!("存在重复定义的变量: {}", v.key));
+                report
+                    .warnings
+                    .push(format!("存在重复定义的变量: {}", v.key));
             }
             if v.value.trim().starts_with("secret://") {
                 report.secret_ref_count += 1;
@@ -453,7 +455,16 @@ mod tests {
         assert_eq!(ok.var_count, 1);
         assert_eq!(ok.secret_ref_count, 1);
 
-        create_env(&mut data, Some("prod"), "BAD_SEC", "secret://", "", true, true).unwrap();
+        create_env(
+            &mut data,
+            Some("prod"),
+            "BAD_SEC",
+            "secret://",
+            "",
+            true,
+            true,
+        )
+        .unwrap();
         let bad = check_profile_consistency(&data, Some("prod"));
         assert!(!bad.is_ok());
         assert!(bad.errors.iter().any(|e| e.contains("BAD_SEC")));
