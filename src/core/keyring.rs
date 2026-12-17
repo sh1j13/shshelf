@@ -72,6 +72,9 @@ pub fn read_secret_from_reader(reader: &mut dyn BufRead) -> anyhow::Result<Secre
 /// Read a secret from stdin: when attached to an interactive terminal, disable
 /// echo on Unix (`stty -echo` with Drop restore) and prompt on stderr; when
 /// piped, read directly from stdin without echoing.
+///
+/// Fails closed if terminal echo cannot be disabled so secrets are never typed
+/// in plaintext onto the terminal.
 pub fn read_secret_interactive(prompt: &str) -> anyhow::Result<SecretString> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
@@ -79,11 +82,11 @@ pub fn read_secret_interactive(prompt: &str) -> anyhow::Result<SecretString> {
         return read_secret_from_reader(&mut locked);
     }
 
+    #[cfg(unix)]
+    let _echo_guard = EchoGuard::disable()?;
+
     eprint!("{prompt}");
     let _ = std::io::stderr().flush();
-
-    #[cfg(unix)]
-    let _echo_guard = EchoGuard::disable();
 
     let mut locked = stdin.lock();
     let res = read_secret_from_reader(&mut locked);
@@ -93,35 +96,63 @@ pub fn read_secret_interactive(prompt: &str) -> anyhow::Result<SecretString> {
 
 #[cfg(unix)]
 struct EchoGuard {
-    active: bool,
+    program: String,
+    saved_state: Option<String>,
 }
 
 #[cfg(unix)]
 impl EchoGuard {
-    fn disable() -> Self {
-        let ok = Command::new("stty")
+    fn disable() -> anyhow::Result<Self> {
+        Self::disable_with_program("stty")
+    }
+
+    fn disable_with_program(program: &str) -> anyhow::Result<Self> {
+        // Save full terminal mode when supported so Drop restores exact flags.
+        let saved_state = Command::new(program)
+            .arg("-g")
+            .stdin(Stdio::inherit())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let status = Command::new(program)
             .arg("-echo")
             .stdin(Stdio::inherit())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        Self { active: ok }
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "无法关闭终端回显（调用 {program} 失败: {e}）；为避免明文泄露已中止，请改用 --stdin 传入"
+                )
+            })?;
+
+        if !status.success() {
+            anyhow::bail!(
+                "无法关闭终端回显（{program} -echo 失败）；为避免明文泄露已中止，请检查终端环境或改用 --stdin 传入"
+            );
+        }
+
+        Ok(Self {
+            program: program.to_string(),
+            saved_state,
+        })
     }
 }
 
 #[cfg(unix)]
 impl Drop for EchoGuard {
     fn drop(&mut self) {
-        if self.active {
-            let _ = Command::new("stty")
-                .arg("echo")
-                .stdin(Stdio::inherit())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
+        let restore_arg = self.saved_state.as_deref().unwrap_or("echo");
+        let _ = Command::new(&self.program)
+            .arg(restore_arg)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }
 
@@ -329,5 +360,15 @@ mod tests {
         );
         assert!(build_mac_security_stdin_cmd("prod:API_KEY", "line1\nline2").is_err());
         assert!(build_mac_security_stdin_cmd("prod:\nKEY", "ok").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn echo_guard_fails_closed_when_stty_fails_or_missing() {
+        let missing = EchoGuard::disable_with_program("shshelf-nonexistent-stty-bin");
+        assert!(missing.is_err());
+
+        let failing = EchoGuard::disable_with_program("false");
+        assert!(failing.is_err());
     }
 }
