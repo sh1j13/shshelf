@@ -432,7 +432,23 @@ fn run_current_with_args(
             _ => {}
         }
     }
-    let profile_vars = app.data.active_profile_vars();
+    let raw_profile_vars = app.data.active_profile_vars();
+    let default_prof = app
+        .data
+        .active_profile
+        .as_deref()
+        .unwrap_or(crate::assets::environment::DEFAULT_PROFILE);
+    let backend = crate::core::keyring::detect_backend();
+    let profile_vars =
+        match crate::core::secret::resolve_secret_vars(&raw_profile_vars, default_prof, |p, k| {
+            crate::core::keyring::get_secret(backend, p, k)
+        }) {
+            Ok(v) => v,
+            Err(e) => {
+                app.notify(format!("密钥解析失败: {e}"), true);
+                return Ok(());
+            }
+        };
     let command = launch::build_command_with_args(&entry, &meta, args, &profile_vars);
 
     match mode {

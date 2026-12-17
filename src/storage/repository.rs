@@ -37,6 +37,29 @@ impl TrashItem {
     }
 }
 
+/// A user-approved plugin fingerprint so first-time or modified plugins require
+/// explicit confirmation before execution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedPlugin {
+    pub canonical_path: PathBuf,
+    pub source: String,
+    pub sha256: String,
+    pub trusted_at: i64,
+}
+
+/// Execution history record for a plugin invocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginRunRecord {
+    pub plugin: String,
+    pub path: PathBuf,
+    pub source: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    pub at: i64,
+    pub duration_ms: u64,
+    pub exit_code: i32,
+}
+
 /// Everything stored in `store/assets.json`.
 ///
 /// Splitting history into `history.json` is deferred: `Asset::last_run` plus
@@ -60,6 +83,12 @@ pub struct WorkspaceData {
     pub lang: String,
     #[serde(default)]
     pub trash: Vec<TrashItem>,
+    /// Explicitly trusted plugins keyed by plugin name (`shshelf-<name>`).
+    #[serde(default)]
+    pub trusted_plugins: BTreeMap<String, TrustedPlugin>,
+    /// Recent plugin executions, newest first (capped at 50).
+    #[serde(default)]
+    pub plugin_history: Vec<PluginRunRecord>,
     /// Metadata imported from a v1 store, keyed by its original entry id.
     ///
     /// Assets reach it through `legacy_ids`. Kept verbatim so no user note,

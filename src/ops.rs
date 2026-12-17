@@ -114,7 +114,7 @@ pub fn export_env_sh_with_profile(
             out.push_str("#（该 profile 还没有变量）\n");
         }
         for v in vars {
-            out.push_str(&format!("export {}={}\n", v.key, shell_quote(&v.value)));
+            out.push_str(&format_sh_export(&v.key, &v.value, &p.name));
         }
         out.push('\n');
     } else {
@@ -143,7 +143,7 @@ pub fn export_env_sh_with_profile(
             "# 托管环境变量 (profile: {active_profile_name})\n"
         ));
         for e in managed_envs {
-            out.push_str(&format!("export {}={}\n", e.key, shell_quote(&e.value)));
+            out.push_str(&format_sh_export(&e.key, &e.value, active_profile_name));
         }
         out.push('\n');
     }
@@ -215,7 +215,7 @@ pub fn export_env_fish_with_profile(
             .active_vars()
             .filter(|v| crate::model::is_valid_env_key(&v.key))
         {
-            out.push_str(&format!("set -gx {} {}\n", v.key, shell_quote(&v.value)));
+            out.push_str(&format_fish_export(&v.key, &v.value, &p.name));
         }
         out.push('\n');
     } else {
@@ -228,7 +228,7 @@ pub fn export_env_fish_with_profile(
     for a in crate::assets::environment::list_envs(data, Some(active_profile_name)) {
         if let crate::core::asset::AssetData::Environment(e) = &a.data {
             if a.managed && e.enabled && crate::model::is_valid_env_key(&e.key) {
-                out.push_str(&format!("set -gx {} {}\n", e.key, shell_quote(&e.value)));
+                out.push_str(&format_fish_export(&e.key, &e.value, active_profile_name));
             }
         }
     }
@@ -237,6 +237,34 @@ pub fn export_env_fish_with_profile(
         .write_atomic_private(&env_fish, out.as_bytes())
         .map_err(|d| anyhow::anyhow!(d))?;
     Ok(env_fish)
+}
+
+/// Format a POSIX `export` line; `secret://` references fetch from the OS
+/// keyring at shell-source time so plaintext is never persisted to `env.sh`.
+fn format_sh_export(key: &str, value: &str, default_profile: &str) -> String {
+    if let Some((prof, sec_key)) = crate::core::secret::parse_secret_ref(value, default_profile) {
+        format!(
+            "export {key}=\"$(shshelf secret get {} --profile {})\"\n",
+            shell_quote(&sec_key),
+            shell_quote(&prof)
+        )
+    } else {
+        format!("export {key}={}\n", shell_quote(value))
+    }
+}
+
+/// Format a Fish `set -gx` line; `secret://` references fetch from the OS
+/// keyring at shell-source time.
+fn format_fish_export(key: &str, value: &str, default_profile: &str) -> String {
+    if let Some((prof, sec_key)) = crate::core::secret::parse_secret_ref(value, default_profile) {
+        format!(
+            "set -gx {key} (shshelf secret get {} --profile {})\n",
+            shell_quote(&sec_key),
+            shell_quote(&prof)
+        )
+    } else {
+        format!("set -gx {key} {}\n", shell_quote(value))
+    }
 }
 
 /// Generate unified shell loader scripts (`init.sh` for bash/zsh and

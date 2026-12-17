@@ -374,6 +374,172 @@ pub fn detect_compose_binary() -> anyhow::Result<bool> {
     anyhow::bail!("未检测到 docker compose 或 docker-compose，请先安装 Docker Compose")
 }
 
+/// Static risk severity detected in a Docker Compose configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RiskLevel {
+    High,
+    Medium,
+}
+
+impl RiskLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            RiskLevel::High => "高风险",
+            RiskLevel::Medium => "中风险",
+        }
+    }
+}
+
+/// A single static risk finding in a Compose file (advisory, not a full audit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposeRisk {
+    pub level: RiskLevel,
+    pub file: String,
+    pub line_no: usize,
+    pub category: &'static str,
+    pub detail: String,
+}
+
+/// Statically scan a Compose YAML document for high/medium risk directives:
+/// `privileged: true`, Docker socket mounts, sensitive host path mounts,
+/// `network_mode: host`, and plaintext likely-secret environment variables.
+///
+/// Never echoes secret values into findings; never modifies the YAML file.
+pub fn scan_compose_yaml_risks(file_label: &str, content: &str) -> Vec<ComposeRisk> {
+    let mut risks = Vec::new();
+    let mut in_env_block = false;
+    let mut env_indent: Option<usize> = None;
+
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let stripped = strip_yaml_comment(raw_line);
+        let trimmed = stripped.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = raw_line.chars().take_while(|c| *c == ' ').count();
+        let lower = trimmed.to_ascii_lowercase();
+
+        if let Some(ei) = env_indent {
+            if indent <= ei && !trimmed.starts_with('-') {
+                in_env_block = false;
+                env_indent = None;
+            }
+        }
+        if lower == "environment:" {
+            in_env_block = true;
+            env_indent = Some(indent);
+            continue;
+        }
+
+        if let Some(rest) = lower.strip_prefix("privileged:") {
+            if rest.trim() == "true" {
+                risks.push(ComposeRisk {
+                    level: RiskLevel::High,
+                    file: file_label.to_string(),
+                    line_no,
+                    category: "privileged",
+                    detail: "启用了特权容器（privileged: true）".to_string(),
+                });
+            }
+        }
+
+        if lower.contains("docker.sock") {
+            risks.push(ComposeRisk {
+                level: RiskLevel::High,
+                file: file_label.to_string(),
+                line_no,
+                category: "docker-socket",
+                detail: "挂载了 Docker Socket（容器等同宿主机 root 权限）".to_string(),
+            });
+        }
+
+        if trimmed.starts_with('-') {
+            let item = trimmed
+                .trim_start_matches('-')
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+            if let Some((host_path, _)) = item.split_once(':') {
+                let hp = host_path.trim();
+                let is_sensitive = hp == "/"
+                    || matches!(
+                        hp,
+                        "/etc" | "/root" | "/proc" | "/sys" | "/dev" | "/var/run"
+                    )
+                    || hp.starts_with("/etc/")
+                    || hp.starts_with("/root/")
+                    || hp.starts_with("/proc/")
+                    || hp.starts_with("/sys/");
+                if is_sensitive {
+                    risks.push(ComposeRisk {
+                        level: RiskLevel::High,
+                        file: file_label.to_string(),
+                        line_no,
+                        category: "host-mount",
+                        detail: format!("挂载了宿主机敏感目录: {hp}"),
+                    });
+                }
+            }
+        }
+
+        if let Some(rest) = lower.strip_prefix("network_mode:") {
+            let val = rest.trim().trim_matches('"').trim_matches('\'');
+            if val == "host" {
+                risks.push(ComposeRisk {
+                    level: RiskLevel::Medium,
+                    file: file_label.to_string(),
+                    line_no,
+                    category: "host-network",
+                    detail: "使用了宿主机网络（network_mode: host）".to_string(),
+                });
+            }
+        }
+
+        if in_env_block {
+            let kv = trimmed.trim_start_matches('-').trim();
+            let pair = kv
+                .split_once('=')
+                .or_else(|| kv.split_once(':'))
+                .map(|(k, v)| (k.trim(), v.trim().trim_matches('"').trim_matches('\'')));
+            if let Some((k, v)) = pair {
+                if !v.is_empty()
+                    && !v.starts_with("${")
+                    && !v.starts_with('$')
+                    && !v.starts_with("secret://")
+                    && crate::core::secret::is_likely_secret_key(k)
+                {
+                    risks.push(ComposeRisk {
+                        level: RiskLevel::Medium,
+                        file: file_label.to_string(),
+                        line_no,
+                        category: "plaintext-secret",
+                        detail: format!("疑似明文敏感环境变量: {k}（建议改用 .env 或占位符）"),
+                    });
+                }
+            }
+        }
+    }
+
+    risks
+}
+
+/// Scan every compose file belonging to a [`ComposeData`] project.
+pub fn scan_compose_project_risks(compose: &ComposeData) -> Vec<ComposeRisk> {
+    let mut all = Vec::new();
+    for rel in &compose.compose_files {
+        let full = if rel.is_absolute() {
+            rel.clone()
+        } else {
+            compose.project_path.join(rel)
+        };
+        if let Ok(text) = std::fs::read_to_string(&full) {
+            all.extend(scan_compose_yaml_risks(&rel.display().to_string(), &text));
+        }
+    }
+    all
+}
+
 /// Execute a Compose lifecycle action in the project's directory and return a
 /// [`RunRecord`] with observed duration and exit code.
 pub fn run_compose_action(
@@ -565,5 +731,59 @@ networks:
         let err =
             import_compose_project(&tmp.ws, &mut data, &tmp.src, None, None, vec![]).unwrap_err();
         assert!(err.to_string().contains("符号链接"));
+    }
+
+    #[test]
+    fn static_risk_scanner_flags_high_and_medium_risks_without_false_positives() {
+        let safe_yaml = r#"
+services:
+  web:
+    image: nginx:alpine
+    ports:
+      - "8080:80"
+    environment:
+      APP_ENV: production
+      API_KEY: ${API_KEY}
+"#;
+        assert!(scan_compose_yaml_risks("compose.yaml", safe_yaml).is_empty());
+
+        let risky_yaml = r#"
+services:
+  ops:
+    image: alpine
+    privileged: true
+    network_mode: host
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc:/host-etc:ro
+    environment:
+      DB_PASSWORD: super-secret-plaintext
+"#;
+        let findings = scan_compose_yaml_risks("compose.yaml", risky_yaml);
+        assert!(
+            findings
+                .iter()
+                .any(|r| r.category == "privileged" && r.level == RiskLevel::High)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|r| r.category == "docker-socket" && r.level == RiskLevel::High)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|r| r.category == "host-mount" && r.level == RiskLevel::High)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|r| r.category == "host-network" && r.level == RiskLevel::Medium)
+        );
+        let env_finding = findings
+            .iter()
+            .find(|r| r.category == "plaintext-secret")
+            .expect("should flag plaintext DB_PASSWORD");
+        assert!(!env_finding.detail.contains("super-secret-plaintext"));
     }
 }

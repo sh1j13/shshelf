@@ -409,6 +409,15 @@ fn profile_diff_init_doctor_fish_secret_and_plugin_work_end_to_end() {
     let sec = h.ok(&h.workdir_a, &["secret", "status"]);
     assert!(sec.contains("系统密钥环后端"));
 
+    // Plaintext secret value on CLI argv must be rejected (SEC-01)
+    let bad_sec = h.run_in(&h.workdir_a, &["secret", "set", "API_KEY", "plain-on-argv"]);
+    assert!(!bad_sec.status.success());
+    let bad_stderr = String::from_utf8_lossy(&bad_sec.stderr);
+    assert!(
+        bad_stderr.contains("禁止通过命令行参数传递明文"),
+        "stderr: {bad_stderr}"
+    );
+
     // Built-in themes
     let tlist = h.ok(&h.workdir_a, &["theme", "list"]);
     assert!(tlist.contains("tokyo-night"));
@@ -442,7 +451,30 @@ fn profile_diff_init_doctor_fish_secret_and_plugin_work_end_to_end() {
 
         let plist = h.ok(&h.workdir_a, &["plugin", "list"]);
         assert!(plist.contains("echo-ws"));
-        let prun = h.ok(&h.workdir_a, &["plugin", "run", "echo-ws", "hello"]);
+        // First run of untrusted plugin in non-interactive mode must be denied (SEC-05)
+        assert!(
+            !h.run_in(&h.workdir_a, &["plugin", "run", "echo-ws", "hello"])
+                .status
+                .success()
+        );
+        // Explicit --trust approves and runs it
+        let prun = h.ok(
+            &h.workdir_a,
+            &["plugin", "run", "echo-ws", "--trust", "hello"],
+        );
         assert!(prun.contains("ARG=hello"));
+        // Subsequent run succeeds without --trust
+        let prun2 = h.ok(&h.workdir_a, &["plugin", "run", "echo-ws", "again"]);
+        assert!(prun2.contains("ARG=again"));
+        // Execution history is persisted
+        let phist = h.ok(&h.workdir_a, &["plugin", "history"]);
+        assert!(phist.contains("echo-ws"));
+        // Tampering with plugin content invalidates trust and blocks execution
+        std::fs::write(&plug, "#!/bin/sh\necho TAMPERED\n").unwrap();
+        assert!(
+            !h.run_in(&h.workdir_a, &["plugin", "run", "echo-ws", "again"])
+                .status
+                .success()
+        );
     }
 }

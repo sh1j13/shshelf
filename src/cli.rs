@@ -33,7 +33,7 @@ const SUBCOMMAND_HELP: &str = "\
   profile   status|diff|init                Profile 目标/已加载状态、差异比较与 Shell 加载器
   doctor    [--update]                      五类资产统一健康检查
   secret    status|set|get|rm               系统密钥环凭据管理（secret-tool / security）
-  plugin    list|run                        发现与执行 shshelf-* 插件
+  plugin    list|run|history                发现、信任确认与执行 shshelf-* 插件
   theme     list|set                        列出或切换内置 TUI 主题
   lang      list|set                        列出或切换界面语言（简体中文 / English）
   workspace status|reindex                  查看全局工作空间状态与重建资产索引
@@ -886,6 +886,31 @@ fn cmd_compose(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        "check" => {
+            let target = rest
+                .first()
+                .context("用法: shshelf compose check <id|name>")?;
+            let asset = compose::resolve_compose_asset(&data, target)?;
+            if let AssetData::Compose(c) = &asset.data {
+                let risks = compose::scan_compose_project_risks(c);
+                if risks.is_empty() {
+                    println!("静态风险检查通过（未发现已知高/中风险配置，非完整安全审计）。");
+                } else {
+                    println!("静态风险提示（共 {} 项，非完整安全审计）：", risks.len());
+                    for r in &risks {
+                        println!(
+                            "  [{}] {}:{} [{}] {}",
+                            r.level.label(),
+                            r.file,
+                            r.line_no,
+                            r.category,
+                            r.detail
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
         "up" | "stop" | "restart" | "ps" | "logs" => {
             let target = rest.first().context(format!(
                 "用法: shshelf compose {sub} <id|name> [extra args...]"
@@ -899,8 +924,57 @@ fn cmd_compose(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
                 _ => unreachable!(),
             };
             let asset = compose::resolve_compose_asset(&data, target)?.clone();
-            let extra = if rest.len() > 1 { &rest[1..] } else { &[] };
-            let record = compose::run_compose_action(&asset, action, extra)?;
+            let raw_extra = if rest.len() > 1 { &rest[1..] } else { &[] };
+            let mut auto_yes = false;
+            let mut extra: Vec<String> = Vec::with_capacity(raw_extra.len());
+            for arg in raw_extra {
+                if arg == "--yes" || arg == "-y" {
+                    auto_yes = true;
+                } else {
+                    extra.push(arg.clone());
+                }
+            }
+
+            if action == compose::ComposeAction::Up {
+                if let AssetData::Compose(ref c) = asset.data {
+                    let risks = compose::scan_compose_project_risks(c);
+                    if !risks.is_empty() {
+                        eprintln!(
+                            "⚠ Compose 静态风险提示（项目 {}，共 {} 项；此为静态提示，非完整安全审计）：",
+                            c.project_name,
+                            risks.len()
+                        );
+                        for r in &risks {
+                            eprintln!(
+                                "  [{}] {}:{} [{}] {}",
+                                r.level.label(),
+                                r.file,
+                                r.line_no,
+                                r.category,
+                                r.detail
+                            );
+                        }
+                        let has_high = risks.iter().any(|r| r.level == compose::RiskLevel::High);
+                        if has_high && !auto_yes {
+                            use std::io::{IsTerminal, Write};
+                            if !std::io::stdin().is_terminal() {
+                                anyhow::bail!(
+                                    "检测到高风险 Compose 配置，非交互模式拒绝直接启动（确认风险后请追加 --yes）"
+                                );
+                            }
+                            eprint!("检测到高风险配置，仍要执行 docker compose up 吗？[y/N]: ");
+                            let _ = std::io::stderr().flush();
+                            let mut ans = String::new();
+                            std::io::stdin().read_line(&mut ans)?;
+                            if !matches!(ans.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                                anyhow::bail!("已取消启动 Compose 项目 '{}'", c.project_name);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let record = compose::run_compose_action(&asset, action, &extra)?;
             let exit = record.exit_code;
             data.update_asset(&asset.id, |a| {
                 a.record_run(record, 10);
@@ -1217,7 +1291,7 @@ fn cmd_secret(args: &[String]) -> anyhow::Result<()> {
     match sub {
         "-h" | "--help" | "help" => {
             println!(
-                "用法:\n  shshelf secret status\n  shshelf secret set <key> <value> [--profile <p>]\n  shshelf secret get <key> [--profile <p>]\n  shshelf secret rm <key> [--profile <p>]"
+                "用法:\n  shshelf secret status\n  shshelf secret set <key> [--profile <p>] [--stdin]\n  shshelf secret get <key> [--profile <p>]\n  shshelf secret rm <key> [--profile <p>]"
             );
             Ok(())
         }
@@ -1228,12 +1302,36 @@ fn cmd_secret(args: &[String]) -> anyhow::Result<()> {
         "set" => {
             let key = rest
                 .first()
-                .context("用法: shshelf secret set <key> <value>")?;
-            let value = rest
-                .get(1)
-                .context("用法: shshelf secret set <key> <value>")?;
-            let profile = parse_profile_flag(&rest[2..])?;
-            keyring::store_secret(backend, &profile, key, value)?;
+                .context("用法: shshelf secret set <key> [--profile <p>] [--stdin]")?;
+            let mut profile = environment::DEFAULT_PROFILE.to_string();
+            let mut from_stdin = false;
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--profile" | "-p" => {
+                        profile = rest.get(i + 1).context("--profile 需要参数")?.clone();
+                        i += 2;
+                    }
+                    "--stdin" => {
+                        from_stdin = true;
+                        i += 1;
+                    }
+                    other if !other.starts_with('-') => {
+                        anyhow::bail!(
+                            "出于安全考虑，禁止通过命令行参数传递明文 Secret。请省略密码值以终端无回显输入，或使用 --stdin 从标准输入读取。"
+                        );
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let secret = if from_stdin {
+                let stdin = std::io::stdin();
+                let mut locked = stdin.lock();
+                keyring::read_secret_from_reader(&mut locked)?
+            } else {
+                keyring::read_secret_interactive(&format!("请输入 {profile}:{key} 的 Secret 值: "))?
+            };
+            keyring::store_secret(backend, &profile, key, secret.expose())?;
             println!("已存入系统密钥环: {}:{}", profile, key);
             Ok(())
         }
@@ -1280,10 +1378,13 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
 
     match sub {
         "-h" | "--help" | "help" => {
-            println!("用法:\n  shshelf plugin list\n  shshelf plugin run <name> [args...]");
+            println!(
+                "用法:\n  shshelf plugin list\n  shshelf plugin run <name> [--trust|--yes] [--] [args...]\n  shshelf plugin history"
+            );
             Ok(())
         }
         "list" => {
+            let (_, data) = load_repo(workspace)?;
             let list = plugins::list_plugins(workspace);
             if list.is_empty() {
                 println!(
@@ -1292,20 +1393,119 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
                 );
                 return Ok(());
             }
-            println!("{:<18} {:<10} PATH", "PLUGIN", "SOURCE");
+            println!("{:<16} {:<10} {:<10} PATH", "PLUGIN", "SOURCE", "TRUST");
             for p in list {
-                println!("{:<18} {:<10} {}", p.name, p.source, p.path.display());
+                let trust = plugins::file_sha256_hex(&p.canonical_path)
+                    .map(|h| plugins::check_trust(&data, &p, &h).label())
+                    .unwrap_or("✗ 不可读");
+                println!(
+                    "{:<16} {:<10} {:<10} {}",
+                    p.name,
+                    p.source,
+                    trust,
+                    p.canonical_path.display()
+                );
             }
             Ok(())
         }
         "run" => {
             let name = rest
                 .first()
-                .context("用法: shshelf plugin run <name> [args...]")?;
-            let extra = if rest.len() > 1 { &rest[1..] } else { &[] };
-            let code = plugins::run_plugin(workspace, name, extra)?;
+                .context("用法: shshelf plugin run <name> [--trust|--yes] [args...]")?;
+            let mut auto_trust = false;
+            let mut idx = 1;
+            while idx < rest.len() {
+                match rest[idx].as_str() {
+                    "--trust" | "--yes" | "-y" => {
+                        auto_trust = true;
+                        idx += 1;
+                    }
+                    "--" => {
+                        idx += 1;
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            let extra = &rest[idx..];
+
+            let (repo, mut data) = load_repo(workspace)?;
+            let plugin = plugins::find_plugin(workspace, name)?;
+            let current_hash = plugins::file_sha256_hex(&plugin.canonical_path)?;
+            let trust = plugins::check_trust(&data, &plugin, &current_hash);
+
+            match &trust {
+                plugins::TrustStatus::Trusted => {}
+                plugins::TrustStatus::Untrusted | plugins::TrustStatus::Changed { .. } => {
+                    eprintln!("⚠ 插件安全提示（插件将以当前用户的完整权限运行）：");
+                    eprintln!("  名称:    {}", plugin.name);
+                    eprintln!("  来源:    {}", plugin.source);
+                    eprintln!("  路径:    {}", plugin.canonical_path.display());
+                    eprintln!("  SHA-256: {}", current_hash);
+                    if let plugins::TrustStatus::Changed {
+                        prev_path,
+                        prev_sha256,
+                    } = &trust
+                    {
+                        eprintln!("  注意:    该插件自上次信任后已发生变化！");
+                        if prev_path != &plugin.canonical_path {
+                            eprintln!("  原路径:  {}", prev_path.display());
+                        }
+                        if prev_sha256 != &current_hash {
+                            eprintln!("  原摘要:  {}", prev_sha256);
+                        }
+                    }
+
+                    if !auto_trust {
+                        use std::io::{IsTerminal, Write};
+                        if !std::io::stdin().is_terminal() {
+                            anyhow::bail!(
+                                "拒绝在非交互模式下运行未信任插件 '{}'（核对路径与摘要后请追加 --trust 确认）",
+                                plugin.name
+                            );
+                        }
+                        eprint!("确认信任并运行该插件吗？[y/N]: ");
+                        let _ = std::io::stderr().flush();
+                        let mut answer = String::new();
+                        std::io::stdin().read_line(&mut answer)?;
+                        let ok = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+                        if !ok {
+                            anyhow::bail!("已取消运行插件 '{}'", plugin.name);
+                        }
+                    }
+                    plugins::record_trust(&mut data, &plugin, &current_hash);
+                    repo.save(workspace, &data)?;
+                }
+            }
+
+            let rec = plugins::run_verified_plugin(workspace, &plugin, &current_hash, extra)?;
+            let code = rec.exit_code;
+            plugins::record_run(&mut data, rec);
+            repo.save(workspace, &data)?;
             if code != 0 {
                 anyhow::bail!("插件 '{name}' 退出码: {code}");
+            }
+            Ok(())
+        }
+        "history" => {
+            let (_, data) = load_repo(workspace)?;
+            if data.plugin_history.is_empty() {
+                println!("（暂无插件执行历史）");
+                return Ok(());
+            }
+            println!(
+                "{:<16} {:<10} {:<6} {:<8} PATH",
+                "PLUGIN", "SOURCE", "EXIT", "MS"
+            );
+            for rec in data.plugin_history.iter().take(20) {
+                println!(
+                    "{:<16} {:<10} {:<6} {:<8} {}",
+                    rec.plugin,
+                    rec.source,
+                    rec.exit_code,
+                    rec.duration_ms,
+                    rec.path.display()
+                );
             }
             Ok(())
         }

@@ -178,23 +178,72 @@ impl Guard {
         Some(out)
     }
 
-    pub fn write(&self, path: &Path, contents: &[u8]) -> Result<(), Denied> {
-        if !self.allows(path) {
+    /// Anchor `path` to one of the permitted roots after resolution, returning
+    /// `(resolved_root, relative_normal_components)`.
+    #[cfg(unix)]
+    fn anchor(&self, path: &Path) -> Result<(PathBuf, Vec<std::ffi::OsString>), Denied> {
+        let Some(resolved) = self.resolve(path) else {
             return Err(Denied {
                 path: path.to_path_buf(),
-                reason: "路径在工作空间之外",
+                reason: "路径无法安全解析",
             });
+        };
+        for root in &self.roots {
+            if let Some(resolved_root) = self.resolve(root) {
+                if let Ok(rel) = resolved.strip_prefix(&resolved_root) {
+                    let mut parts = Vec::new();
+                    for comp in rel.components() {
+                        match comp {
+                            std::path::Component::Normal(p) => parts.push(p.to_os_string()),
+                            std::path::Component::CurDir => {}
+                            _ => {
+                                return Err(Denied {
+                                    path: path.to_path_buf(),
+                                    reason: "路径包含非法组件",
+                                });
+                            }
+                        }
+                    }
+                    return Ok((resolved_root, parts));
+                }
+            }
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| Denied {
-                path: path.to_path_buf(),
-                reason: "无法创建父目录",
-            })?;
-        }
-        std::fs::write(path, contents).map_err(|_| Denied {
+        Err(Denied {
             path: path.to_path_buf(),
-            reason: "写入失败",
+            reason: "路径在工作空间之外",
         })
+    }
+
+    pub fn write(&self, path: &Path, contents: &[u8]) -> Result<(), Denied> {
+        #[cfg(unix)]
+        {
+            let (root, parts) = self.anchor(path)?;
+            unix_ops::write_file(&root, &parts, contents).map_err(|reason| Denied {
+                path: path.to_path_buf(),
+                reason,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            // Non-Unix fallback: lacks POSIX `openat(O_NOFOLLOW)` directory fd
+            // anchoring; relies on pre-check `allows(path)`.
+            if !self.allows(path) {
+                return Err(Denied {
+                    path: path.to_path_buf(),
+                    reason: "路径在工作空间之外",
+                });
+            }
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|_| Denied {
+                    path: path.to_path_buf(),
+                    reason: "无法创建父目录",
+                })?;
+            }
+            std::fs::write(path, contents).map_err(|_| Denied {
+                path: path.to_path_buf(),
+                reason: "写入失败",
+            })
+        }
     }
 
     /// Write via a sibling temporary file and `rename`, so a crash mid-write can
@@ -217,94 +266,105 @@ impl Guard {
         contents: &[u8],
         private: bool,
     ) -> Result<(), Denied> {
-        if !self.allows(path) {
-            return Err(Denied {
-                path: path.to_path_buf(),
-                reason: "路径在工作空间之外",
-            });
-        }
-        let parent = path.parent().unwrap_or(Path::new("."));
-        if let Err(_e) = std::fs::create_dir_all(parent) {
-            return Err(Denied {
-                path: path.to_path_buf(),
-                reason: "无法创建父目录",
-            });
-        }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "store".to_string());
-        static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
-
-        let result = (|| -> std::io::Result<()> {
-            use std::io::Write;
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            if private {
-                use std::os::unix::fs::OpenOptionsExt;
-                opts.mode(0o600);
-            }
-            let mut f = opts.open(&tmp)?;
-            #[cfg(unix)]
-            if private {
-                use std::os::unix::fs::PermissionsExt;
-                f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-            #[cfg(not(unix))]
-            let _ = private;
-            f.write_all(contents)?;
-            f.sync_all()?;
-            std::fs::rename(&tmp, path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(Denied {
-                path: path.to_path_buf(),
-                reason: "原子写入失败",
-            });
-        }
-        Ok(())
-    }
-
-    pub fn set_executable(&self, path: &Path) -> Result<(), Denied> {
-        if !self.allows(path) {
-            return Err(Denied {
-                path: path.to_path_buf(),
-                reason: "路径在工作空间之外",
-            });
-        }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let meta = std::fs::metadata(path).map_err(|_| Denied {
+            let (root, parts) = self.anchor(path)?;
+            unix_ops::write_atomic(&root, &parts, contents, private).map_err(|reason| Denied {
                 path: path.to_path_buf(),
-                reason: "无法读取文件权限",
-            })?;
-            let mut perms = meta.permissions();
-            perms.set_mode(perms.mode() | 0o755);
-            std::fs::set_permissions(path, perms).map_err(|_| Denied {
-                path: path.to_path_buf(),
-                reason: "无法设置可执行权限",
-            })?;
+                reason,
+            })
         }
-        Ok(())
+        #[cfg(not(unix))]
+        {
+            if !self.allows(path) {
+                return Err(Denied {
+                    path: path.to_path_buf(),
+                    reason: "路径在工作空间之外",
+                });
+            }
+            let parent = path.parent().unwrap_or(Path::new("."));
+            if let Err(_e) = std::fs::create_dir_all(parent) {
+                return Err(Denied {
+                    path: path.to_path_buf(),
+                    reason: "无法创建父目录",
+                });
+            }
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "store".to_string());
+            static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+
+            let _ = private;
+            let result = (|| -> std::io::Result<()> {
+                use std::io::Write;
+                let mut f = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp)?;
+                f.write_all(contents)?;
+                f.sync_all()?;
+                std::fs::rename(&tmp, path)
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(Denied {
+                    path: path.to_path_buf(),
+                    reason: "原子写入失败",
+                });
+            }
+            Ok(())
+        }
+    }
+
+    /// Add owner execute permission (`u+x`, `0o100`) without widening group or
+    /// other read/write/execute bits. No-op when owner execute is already set.
+    pub fn set_executable(&self, path: &Path) -> Result<(), Denied> {
+        #[cfg(unix)]
+        {
+            let (root, parts) = self.anchor(path)?;
+            unix_ops::set_executable(&root, &parts).map_err(|reason| Denied {
+                path: path.to_path_buf(),
+                reason,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            if !self.allows(path) {
+                return Err(Denied {
+                    path: path.to_path_buf(),
+                    reason: "路径在工作空间之外",
+                });
+            }
+            Ok(())
+        }
     }
 
     /// Create a directory tree inside the project.
     pub fn create_dir(&self, path: &Path) -> Result<(), Denied> {
-        if !self.allows(path) {
-            return Err(Denied {
+        #[cfg(unix)]
+        {
+            let (root, parts) = self.anchor(path)?;
+            unix_ops::create_dir(&root, &parts).map_err(|reason| Denied {
                 path: path.to_path_buf(),
-                reason: "路径在工作空间之外",
-            });
+                reason,
+            })
         }
-        std::fs::create_dir_all(path).map_err(|_| Denied {
-            path: path.to_path_buf(),
-            reason: "无法创建目录",
-        })
+        #[cfg(not(unix))]
+        {
+            if !self.allows(path) {
+                return Err(Denied {
+                    path: path.to_path_buf(),
+                    reason: "路径在工作空间之外",
+                });
+            }
+            std::fs::create_dir_all(path).map_err(|_| Denied {
+                path: path.to_path_buf(),
+                reason: "无法创建目录",
+            })
+        }
     }
 
     /// Remove a file or symlink we created. Both the link and its target
@@ -316,8 +376,7 @@ impl Guard {
                 reason: "路径在工作空间之外",
             });
         }
-        // `remove_file` on a symlink removes the link, never the target, but
-        // check the target too so a link pointing outside is refused outright.
+        // Check symlink target too so a link pointing outside is refused outright.
         if let Ok(target) = std::fs::read_link(path) {
             let resolved = path.parent().map(|p| p.join(&target)).unwrap_or(target);
             if !self.allows(&resolved) {
@@ -327,13 +386,34 @@ impl Guard {
                 });
             }
         }
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(Denied {
+        #[cfg(unix)]
+        {
+            // Anchor the link location itself (without following the leaf) so
+            // `unlinkat` removes the link entry inside the permitted directory.
+            let parent = path.parent().unwrap_or(Path::new("."));
+            let Some(leaf) = path.file_name() else {
+                return Err(Denied {
+                    path: path.to_path_buf(),
+                    reason: "路径无效",
+                });
+            };
+            let (root, mut parts) = self.anchor(parent)?;
+            parts.push(leaf.to_os_string());
+            unix_ops::remove_entry(&root, &parts).map_err(|reason| Denied {
                 path: path.to_path_buf(),
-                reason: "删除失败",
-            }),
+                reason,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            match std::fs::remove_file(path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(_) => Err(Denied {
+                    path: path.to_path_buf(),
+                    reason: "删除失败",
+                }),
+            }
         }
     }
 
@@ -363,27 +443,20 @@ impl Guard {
                 reason: "链接目标在工作空间之外",
             });
         }
-        if let Some(parent) = link.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| Denied {
-                path: link.to_path_buf(),
-                reason: "无法创建父目录",
-            })?;
-        }
-        // Replace an existing link only if it is a file/link, never a real directory.
-        if let Ok(meta) = std::fs::symlink_metadata(link) {
-            if meta.is_dir() && !meta.file_type().is_symlink() {
-                return Err(Denied {
-                    path: link.to_path_buf(),
-                    reason: "目标位置是一个目录",
-                });
-            }
-            self.remove(link)?;
-        }
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(target, link).map_err(|_| Denied {
+            let parent = link.parent().unwrap_or(Path::new("."));
+            let Some(leaf) = link.file_name() else {
+                return Err(Denied {
+                    path: link.to_path_buf(),
+                    reason: "链接路径无效",
+                });
+            };
+            let (root, mut parts) = self.anchor(parent)?;
+            parts.push(leaf.to_os_string());
+            unix_ops::create_symlink(&root, &parts, target).map_err(|reason| Denied {
                 path: link.to_path_buf(),
-                reason: "无法创建软链",
+                reason,
             })
         }
         #[cfg(not(unix))]
@@ -402,46 +475,74 @@ impl Guard {
     /// would still let a caller pull arbitrary files in, and moving *out* would
     /// let it write anywhere.
     pub fn rename(&self, from: &Path, to: &Path) -> Result<(), Denied> {
-        for p in [from, to] {
-            if !self.allows(p) {
-                return Err(Denied {
-                    path: p.to_path_buf(),
-                    reason: "路径在工作空间之外",
-                });
+        #[cfg(unix)]
+        {
+            let (src_root, src_parts) = self.anchor(from)?;
+            let (dst_root, dst_parts) = self.anchor(to)?;
+            unix_ops::rename_entry(&src_root, &src_parts, &dst_root, &dst_parts).map_err(|reason| {
+                Denied {
+                    path: to.to_path_buf(),
+                    reason,
+                }
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            for p in [from, to] {
+                if !self.allows(p) {
+                    return Err(Denied {
+                        path: p.to_path_buf(),
+                        reason: "路径在工作空间之外",
+                    });
+                }
             }
-        }
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| Denied {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent).map_err(|_| Denied {
+                    path: to.to_path_buf(),
+                    reason: "无法创建父目录",
+                })?;
+            }
+            std::fs::rename(from, to).map_err(|_| Denied {
                 path: to.to_path_buf(),
-                reason: "无法创建父目录",
-            })?;
+                reason: "移动失败",
+            })
         }
-        std::fs::rename(from, to).map_err(|_| Denied {
-            path: to.to_path_buf(),
-            reason: "移动失败",
-        })
     }
 
     /// Copy a file between two permitted locations.
     pub fn copy(&self, from: &Path, to: &Path) -> Result<(), Denied> {
-        for p in [from, to] {
-            if !self.allows(p) {
-                return Err(Denied {
-                    path: p.to_path_buf(),
-                    reason: "路径在工作空间之外",
-                });
+        #[cfg(unix)]
+        {
+            let (src_root, src_parts) = self.anchor(from)?;
+            let (dst_root, dst_parts) = self.anchor(to)?;
+            unix_ops::copy_file(&src_root, &src_parts, &dst_root, &dst_parts).map_err(|reason| {
+                Denied {
+                    path: to.to_path_buf(),
+                    reason,
+                }
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            for p in [from, to] {
+                if !self.allows(p) {
+                    return Err(Denied {
+                        path: p.to_path_buf(),
+                        reason: "路径在工作空间之外",
+                    });
+                }
             }
-        }
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(|_| Denied {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent).map_err(|_| Denied {
+                    path: to.to_path_buf(),
+                    reason: "无法创建父目录",
+                })?;
+            }
+            std::fs::copy(from, to).map(|_| ()).map_err(|_| Denied {
                 path: to.to_path_buf(),
-                reason: "无法创建父目录",
-            })?;
+                reason: "复制失败",
+            })
         }
-        std::fs::copy(from, to).map(|_| ()).map_err(|_| Denied {
-            path: to.to_path_buf(),
-            reason: "复制失败",
-        })
     }
 
     /// Remove a whole directory tree. Used to purge a trash entry.
@@ -452,16 +553,440 @@ impl Guard {
                 reason: "路径在工作空间之外",
             });
         }
-        if path.is_symlink() || path.is_file() {
-            return self.remove(path);
-        }
-        match std::fs::remove_dir_all(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(Denied {
+        #[cfg(unix)]
+        {
+            let (root, parts) = self.anchor(path)?;
+            unix_ops::remove_tree(&root, &parts).map_err(|reason| Denied {
                 path: path.to_path_buf(),
-                reason: "删除目录失败",
-            }),
+                reason,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            if path.is_symlink() || path.is_file() {
+                return self.remove(path);
+            }
+            match std::fs::remove_dir_all(path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(_) => Err(Denied {
+                    path: path.to_path_buf(),
+                    reason: "删除目录失败",
+                }),
+            }
+        }
+    }
+}
+
+/// Directory-fd-anchored filesystem operations for Unix (Linux & macOS).
+///
+/// Every operation opens the authorized root directory as a real file
+/// descriptor and walks each intermediate component with
+/// `openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)`. Final operations use
+/// `*at` syscalls (`openat(O_NOFOLLOW)`, `fchmod`, `unlinkat`, `renameat`,
+/// `mkdirat`, `symlinkat`) on the resolved parent directory fd, eliminating
+/// check-then-use path-swap TOCTOU races.
+#[cfg(unix)]
+mod unix_ops {
+    use std::ffi::{CStr, CString, OsStr, OsString};
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    use std::path::Path;
+
+    fn to_cstring(s: &OsStr) -> Result<CString, &'static str> {
+        CString::new(s.as_bytes()).map_err(|_| "路径包含空字节")
+    }
+
+    fn open_root(root: &Path, create_if_missing: bool) -> Result<OwnedFd, &'static str> {
+        if create_if_missing && !root.exists() {
+            std::fs::create_dir_all(root).map_err(|_| "无法创建工作空间根目录")?;
+        }
+        let c_root = to_cstring(root.as_os_str())?;
+        // SAFETY: `c_root` is a valid NUL-terminated path.
+        let fd = unsafe {
+            libc::open(
+                c_root.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err("无法打开授权根目录");
+        }
+        // SAFETY: `fd >= 0` is a newly opened descriptor owned by us.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    /// Walk `components` starting from `root_fd`, refusing any symlink
+    /// component (`O_NOFOLLOW | O_DIRECTORY`).
+    fn walk_dir(
+        mut cur: OwnedFd,
+        components: &[OsString],
+        create_missing: bool,
+    ) -> Result<OwnedFd, &'static str> {
+        for comp in components {
+            let c_name = to_cstring(comp)?;
+            let mut fd = unsafe {
+                libc::openat(
+                    cur.as_raw_fd(),
+                    c_name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 && create_missing {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::ENOENT) {
+                    let mk = unsafe { libc::mkdirat(cur.as_raw_fd(), c_name.as_ptr(), 0o755) };
+                    if mk == 0
+                        || std::io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST)
+                    {
+                        fd = unsafe {
+                            libc::openat(
+                                cur.as_raw_fd(),
+                                c_name.as_ptr(),
+                                libc::O_RDONLY
+                                    | libc::O_DIRECTORY
+                                    | libc::O_NOFOLLOW
+                                    | libc::O_CLOEXEC,
+                            )
+                        };
+                    }
+                }
+            }
+            if fd < 0 {
+                return Err("路径包含非法符号链接或目录不可访问");
+            }
+            cur = unsafe { OwnedFd::from_raw_fd(fd) };
+        }
+        Ok(cur)
+    }
+
+    fn open_parent(
+        root: &Path,
+        parts: &[OsString],
+        create_parents: bool,
+    ) -> Result<(OwnedFd, CString), &'static str> {
+        let Some((leaf, parents)) = parts.split_last() else {
+            return Err("不能直接对根目录执行该操作");
+        };
+        let root_fd = open_root(root, create_parents)?;
+        let parent_fd = walk_dir(root_fd, parents, create_parents)?;
+        let c_leaf = to_cstring(leaf)?;
+        Ok((parent_fd, c_leaf))
+    }
+
+    pub fn create_dir(root: &Path, parts: &[OsString]) -> Result<(), &'static str> {
+        let root_fd = open_root(root, true)?;
+        let _ = walk_dir(root_fd, parts, true)?;
+        Ok(())
+    }
+
+    pub fn write_file(
+        root: &Path,
+        parts: &[OsString],
+        contents: &[u8],
+    ) -> Result<(), &'static str> {
+        let (parent_fd, c_leaf) = open_parent(root, parts, true)?;
+        let fd = unsafe {
+            libc::openat(
+                parent_fd.as_raw_fd(),
+                c_leaf.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o644 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err("写入失败（拒绝跟随符号链接）");
+        }
+        // SAFETY: `fd >= 0` is uniquely owned here.
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+        file.write_all(contents).map_err(|_| "写入失败")
+    }
+
+    pub fn write_atomic(
+        root: &Path,
+        parts: &[OsString],
+        contents: &[u8],
+        private: bool,
+    ) -> Result<(), &'static str> {
+        let (parent_fd, c_leaf) = open_parent(root, parts, true)?;
+        let leaf_str = c_leaf.to_string_lossy();
+        static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_name = format!(".{leaf_str}.tmp-{}-{seq}", std::process::id());
+        let c_tmp = CString::new(tmp_name).map_err(|_| "临时文件名无效")?;
+
+        let mode: libc::mode_t = if private { 0o600 } else { 0o644 };
+        let fd = unsafe {
+            libc::openat(
+                parent_fd.as_raw_fd(),
+                c_tmp.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                mode as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err("原子写入创建临时文件失败");
+        }
+        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+
+        let ok = (|| -> std::io::Result<()> {
+            if private {
+                let rc = unsafe { libc::fchmod(file.as_raw_fd(), 0o600) };
+                if rc != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            file.write_all(contents)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+
+        drop(file);
+        if ok.is_err() {
+            unsafe { libc::unlinkat(parent_fd.as_raw_fd(), c_tmp.as_ptr(), 0) };
+            return Err("原子写入失败");
+        }
+
+        let rc = unsafe {
+            libc::renameat(
+                parent_fd.as_raw_fd(),
+                c_tmp.as_ptr(),
+                parent_fd.as_raw_fd(),
+                c_leaf.as_ptr(),
+            )
+        };
+        if rc != 0 {
+            unsafe { libc::unlinkat(parent_fd.as_raw_fd(), c_tmp.as_ptr(), 0) };
+            return Err("原子替换失败");
+        }
+        Ok(())
+    }
+
+    pub fn set_executable(root: &Path, parts: &[OsString]) -> Result<(), &'static str> {
+        let (parent_fd, c_leaf) = open_parent(root, parts, false)?;
+        let fd = unsafe {
+            libc::openat(
+                parent_fd.as_raw_fd(),
+                c_leaf.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err("无法打开目标文件（拒绝跟随符号链接）");
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(owned.as_raw_fd(), &mut stat) } != 0 {
+            return Err("无法读取文件权限");
+        }
+        if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err("只能对普通文件设置可执行权限");
+        }
+        let current = stat.st_mode & 0o7777;
+        let desired = current | 0o100;
+        if desired == current {
+            return Ok(());
+        }
+        if unsafe { libc::fchmod(owned.as_raw_fd(), desired) } != 0 {
+            return Err("无法设置可执行权限");
+        }
+        Ok(())
+    }
+
+    pub fn remove_entry(root: &Path, parts: &[OsString]) -> Result<(), &'static str> {
+        let (parent_fd, c_leaf) = match open_parent(root, parts, false) {
+            Ok(v) => v,
+            Err(_) => return Ok(()), // Parent doesn't exist -> nothing to remove.
+        };
+        let rc = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), c_leaf.as_ptr(), 0) };
+        if rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+            Ok(())
+        } else {
+            Err("删除失败")
+        }
+    }
+
+    pub fn create_symlink(
+        root: &Path,
+        parts: &[OsString],
+        target: &Path,
+    ) -> Result<(), &'static str> {
+        let (parent_fd, c_leaf) = open_parent(root, parts, true)?;
+        let c_target = to_cstring(target.as_os_str())?;
+
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                parent_fd.as_raw_fd(),
+                c_leaf.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } == 0
+        {
+            if (stat.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+                return Err("目标位置是一个目录");
+            }
+            let _ = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), c_leaf.as_ptr(), 0) };
+        }
+
+        if unsafe { libc::symlinkat(c_target.as_ptr(), parent_fd.as_raw_fd(), c_leaf.as_ptr()) }
+            != 0
+        {
+            return Err("无法创建软链");
+        }
+        Ok(())
+    }
+
+    pub fn rename_entry(
+        src_root: &Path,
+        src_parts: &[OsString],
+        dst_root: &Path,
+        dst_parts: &[OsString],
+    ) -> Result<(), &'static str> {
+        let (src_dir, src_leaf) = open_parent(src_root, src_parts, false)?;
+        let (dst_dir, dst_leaf) = open_parent(dst_root, dst_parts, true)?;
+        let rc = unsafe {
+            libc::renameat(
+                src_dir.as_raw_fd(),
+                src_leaf.as_ptr(),
+                dst_dir.as_raw_fd(),
+                dst_leaf.as_ptr(),
+            )
+        };
+        if rc != 0 {
+            return Err("移动失败");
+        }
+        Ok(())
+    }
+
+    pub fn copy_file(
+        src_root: &Path,
+        src_parts: &[OsString],
+        dst_root: &Path,
+        dst_parts: &[OsString],
+    ) -> Result<(), &'static str> {
+        let (src_dir, src_leaf) = open_parent(src_root, src_parts, false)?;
+        let (dst_dir, dst_leaf) = open_parent(dst_root, dst_parts, true)?;
+
+        let sfd = unsafe {
+            libc::openat(
+                src_dir.as_raw_fd(),
+                src_leaf.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if sfd < 0 {
+            return Err("无法打开源文件");
+        }
+        let mut src_file = unsafe { std::fs::File::from_raw_fd(sfd) };
+
+        let dfd = unsafe {
+            libc::openat(
+                dst_dir.as_raw_fd(),
+                dst_leaf.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o644 as libc::c_uint,
+            )
+        };
+        if dfd < 0 {
+            return Err("无法创建目标文件");
+        }
+        let mut dst_file = unsafe { std::fs::File::from_raw_fd(dfd) };
+        std::io::copy(&mut src_file, &mut dst_file).map_err(|_| "复制失败")?;
+        Ok(())
+    }
+
+    pub fn remove_tree(root: &Path, parts: &[OsString]) -> Result<(), &'static str> {
+        let (parent_fd, c_leaf) = match open_parent(root, parts, false) {
+            Ok(v) => v,
+            Err(_) => return Ok(()),
+        };
+        remove_tree_at(&parent_fd, &c_leaf)
+    }
+
+    fn remove_tree_at(parent_fd: &OwnedFd, c_leaf: &CStr) -> Result<(), &'static str> {
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                parent_fd.as_raw_fd(),
+                c_leaf.as_ptr(),
+                &mut stat,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            return if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+                Ok(())
+            } else {
+                Err("删除目录失败")
+            };
+        }
+
+        if (stat.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            let rc = unsafe { libc::unlinkat(parent_fd.as_raw_fd(), c_leaf.as_ptr(), 0) };
+            return if rc == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT)
+            {
+                Ok(())
+            } else {
+                Err("删除失败")
+            };
+        }
+
+        let dir_fd = unsafe {
+            libc::openat(
+                parent_fd.as_raw_fd(),
+                c_leaf.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if dir_fd < 0 {
+            return Err("删除目录失败");
+        }
+        // `fdopendir` takes ownership of `dir_fd`, so duplicate one fd for `*at` ops.
+        let dup_fd = unsafe { libc::fcntl(dir_fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if dup_fd < 0 {
+            unsafe { libc::close(dir_fd) };
+            return Err("删除目录失败");
+        }
+        let child_parent = unsafe { OwnedFd::from_raw_fd(dup_fd) };
+        let dirp = unsafe { libc::fdopendir(dir_fd) };
+        if dirp.is_null() {
+            unsafe { libc::close(dir_fd) };
+            return Err("删除目录失败");
+        }
+
+        let mut names: Vec<CString> = Vec::new();
+        loop {
+            let ent = unsafe { libc::readdir(dirp) };
+            if ent.is_null() {
+                break;
+            }
+            let c_name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+            let bytes = c_name.to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            if let Ok(owned) = CString::new(bytes) {
+                names.push(owned);
+            }
+        }
+        unsafe { libc::closedir(dirp) };
+
+        for child in names {
+            remove_tree_at(&child_parent, &child)?;
+        }
+        drop(child_parent);
+
+        let rc =
+            unsafe { libc::unlinkat(parent_fd.as_raw_fd(), c_leaf.as_ptr(), libc::AT_REMOVEDIR) };
+        if rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+            Ok(())
+        } else {
+            Err("删除目录失败")
         }
     }
 }
@@ -663,6 +1188,50 @@ mod tests {
         assert_eq!(mode, 0o600);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn set_executable_only_adds_owner_exec_bit_without_widening() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_root("chmod-owner");
+        let g = Guard::new(root.to_path_buf());
+
+        // 0600 -> 0700 (must NOT become 0755)
+        let private_script = root.join("private.sh");
+        g.write_atomic_private(&private_script, b"#!/bin/sh\n")
+            .unwrap();
+        g.set_executable(&private_script).unwrap();
+        let m1 = std::fs::metadata(&private_script)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(m1, 0o700);
+
+        // 0640 -> 0740 (group read preserved, other stays 0)
+        let group_script = root.join("group.sh");
+        g.write(&group_script, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&group_script, std::fs::Permissions::from_mode(0o640)).unwrap();
+        g.set_executable(&group_script).unwrap();
+        let m2 = std::fs::metadata(&group_script)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(m2, 0o740);
+
+        // Already executable 0700 stays 0700
+        g.set_executable(&private_script).unwrap();
+        let m3 = std::fs::metadata(&private_script)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(m3, 0o700);
+
+        // Out-of-root path is still rejected
+        assert!(g.set_executable(Path::new("/etc/hosts")).is_err());
+    }
+
     #[test]
     fn rename_rejects_a_destination_outside() {
         let root = tmp_root("rename-out");
@@ -769,5 +1338,98 @@ mod tests {
         assert!(g.allows(&child));
         g.create_dir(&child).unwrap();
         assert!(child.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn intermediate_dir_symlink_escape_is_denied() {
+        let root = tmp_root("mid-sym");
+        let outside = tmp_root("mid-sym-out");
+        let link_dir = root.join("sub");
+        std::os::unix::fs::symlink(outside.as_path(), &link_dir).unwrap();
+
+        let g = Guard::new(root.to_path_buf());
+        let escaped = link_dir.join("evil.txt");
+        assert!(g.write(&escaped, b"pwned").is_err());
+        assert!(g.write_atomic_private(&escaped, b"pwned").is_err());
+        assert!(!outside.join("evil.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_executable_through_symlink_is_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_root("chmod-sym");
+        let outside = tmp_root("chmod-sym-out");
+        let victim = outside.join("victim.txt");
+        std::fs::write(&victim, b"secret").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let link = root.join("link.sh");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+
+        let g = Guard::new(root.to_path_buf());
+        assert!(g.set_executable(&link).is_err());
+        let mode = std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "outside victim permissions must not change");
+    }
+
+    /// Concurrently swap a path inside the root between a real file and a
+    /// symlink pointing outside while `Guard` executes writes and chmods.
+    /// The external victim file must never be modified or have its mode altered.
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_symlink_swap_never_modifies_outside_target() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let root = tmp_root("toctou");
+        let outside = tmp_root("toctou-out");
+        let victim = outside.join("victim.txt");
+        std::fs::write(&victim, b"ORIGINAL_CONTENT").unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let target = root.join("race.sh");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let target_bg = target.clone();
+        let victim_bg = victim.clone();
+
+        let attacker = std::thread::spawn(move || {
+            let mut i = 0u32;
+            while !stop_bg.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_file(&target_bg);
+                if i % 2 == 0 {
+                    let _ = std::os::unix::fs::symlink(&victim_bg, &target_bg);
+                } else {
+                    let _ = std::fs::write(&target_bg, b"benign");
+                }
+                i = i.wrapping_add(1);
+            }
+        });
+
+        let g = Guard::new(root.to_path_buf());
+        for _ in 0..300 {
+            let _ = g.write(&target, b"OVERWRITTEN");
+            let _ = g.write_atomic_private(&target, b"OVERWRITTEN_ATOMIC");
+            let _ = g.set_executable(&target);
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        attacker.join().unwrap();
+
+        assert_eq!(
+            std::fs::read(&victim).unwrap(),
+            b"ORIGINAL_CONTENT",
+            "TOCTOU race must never overwrite outside victim"
+        );
+        let mode = std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "TOCTOU race must never alter outside victim permissions"
+        );
     }
 }

@@ -5,8 +5,10 @@
 //! so static musl releases continue to cross-compile cleanly, while still
 //! providing real OS-level credential storage when available.
 
-use std::io::Write;
+use std::io::{BufRead, IsTerminal, Write};
 use std::process::{Command, Stdio};
+
+use crate::core::secret::SecretString;
 
 const SERVICE_NAME: &str = "shshelf";
 
@@ -50,10 +52,112 @@ pub fn account_key(profile: &str, key: &str) -> String {
     format!("{}:{}", profile.trim(), key.trim())
 }
 
+/// Read a single secret line from any buffered reader (stdin pipe or tests),
+/// stripping trailing CR/LF and rejecting empty values.
+pub fn read_secret_from_reader(reader: &mut dyn BufRead) -> anyhow::Result<SecretString> {
+    let mut raw = String::new();
+    reader
+        .read_line(&mut raw)
+        .map_err(|e| anyhow::anyhow!("读取 Secret 输入失败: {e}"))?;
+    let trimmed = raw.trim_end_matches(&['\r', '\n'][..]).to_string();
+    // Scrub the temporary raw buffer immediately.
+    // SAFETY: zero bytes are valid UTF-8.
+    crate::core::secret::zeroize_bytes(unsafe { raw.as_bytes_mut() });
+    if trimmed.is_empty() {
+        anyhow::bail!("Secret 值不能为空");
+    }
+    Ok(SecretString::new(trimmed))
+}
+
+/// Read a secret from stdin: when attached to an interactive terminal, disable
+/// echo on Unix (`stty -echo` with Drop restore) and prompt on stderr; when
+/// piped, read directly from stdin without echoing.
+pub fn read_secret_interactive(prompt: &str) -> anyhow::Result<SecretString> {
+    let stdin = std::io::stdin();
+    if !stdin.is_terminal() {
+        let mut locked = stdin.lock();
+        return read_secret_from_reader(&mut locked);
+    }
+
+    eprint!("{prompt}");
+    let _ = std::io::stderr().flush();
+
+    #[cfg(unix)]
+    let _echo_guard = EchoGuard::disable();
+
+    let mut locked = stdin.lock();
+    let res = read_secret_from_reader(&mut locked);
+    eprintln!();
+    res
+}
+
+#[cfg(unix)]
+struct EchoGuard {
+    active: bool,
+}
+
+#[cfg(unix)]
+impl EchoGuard {
+    fn disable() -> Self {
+        let ok = Command::new("stty")
+            .arg("-echo")
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        Self { active: ok }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for EchoGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = Command::new("stty")
+                .arg("echo")
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+/// Format the command sent to `security -i` over stdin so the secret value
+/// never appears in the `security` subprocess argv.
+pub fn build_mac_security_stdin_cmd(account: &str, value: &str) -> anyhow::Result<SecretString> {
+    if account.chars().any(|c| c.is_control()) {
+        anyhow::bail!("密钥环账号名不能包含控制字符");
+    }
+    if value.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
+        anyhow::bail!("macOS Keychain 批处理模式不支持包含换行符或空字节的 Secret");
+    }
+    let esc_acc = escape_security_arg(account);
+    let esc_val = escape_security_arg(value);
+    let cmd = format!(
+        "add-generic-password -U -s \"{SERVICE_NAME}\" -a \"{esc_acc}\" -w \"{esc_val}\"\n"
+    );
+    Ok(SecretString::new(cmd))
+}
+
+fn escape_security_arg(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Store a secret in the OS keyring.
 ///
-/// For `secret-tool`, the secret value is piped over stdin so it never appears
-/// in process argv or `ps` output.
+/// Both Linux (`secret-tool store`) and macOS (`security -i`) receive the
+/// secret exclusively over stdin so plaintext never appears in process argv.
 pub fn store_secret(
     backend: KeyringBackend,
     profile: &str,
@@ -87,21 +191,18 @@ pub fn store_secret(
             Ok(())
         }
         KeyringBackend::MacSecurity => {
-            let status = Command::new("security")
-                .args([
-                    "add-generic-password",
-                    "-U",
-                    "-s",
-                    SERVICE_NAME,
-                    "-a",
-                    &account,
-                    "-w",
-                    value,
-                ])
+            let stdin_cmd = build_mac_security_stdin_cmd(&account, value)?;
+            let mut child = Command::new("security")
+                .arg("-i")
+                .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status()
+                .spawn()
                 .map_err(|e| anyhow::anyhow!("启动 security 失败: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(stdin_cmd.expose().as_bytes())?;
+            }
+            let status = child.wait()?;
             if !status.success() {
                 anyhow::bail!("写入 macOS Keychain 失败");
             }
@@ -207,5 +308,26 @@ mod tests {
         assert!(store_secret(KeyringBackend::Unavailable, "prod", "K", "V").is_err());
         assert!(get_secret(KeyringBackend::Unavailable, "prod", "K").is_err());
         assert!(delete_secret(KeyringBackend::Unavailable, "prod", "K").is_err());
+    }
+
+    #[test]
+    fn reads_secret_from_reader_and_rejects_empty() {
+        let mut cursor = std::io::Cursor::new(b"my-secret-value\r\n");
+        let secret = read_secret_from_reader(&mut cursor).unwrap();
+        assert_eq!(secret.expose(), "my-secret-value");
+
+        let mut empty = std::io::Cursor::new(b"\n");
+        assert!(read_secret_from_reader(&mut empty).is_err());
+    }
+
+    #[test]
+    fn mac_security_stdin_cmd_escapes_quotes_and_rejects_newlines() {
+        let cmd = build_mac_security_stdin_cmd("prod:API_KEY", r#"p"a\ss"#).unwrap();
+        assert_eq!(
+            cmd.expose(),
+            "add-generic-password -U -s \"shshelf\" -a \"prod:API_KEY\" -w \"p\\\"a\\\\ss\"\n"
+        );
+        assert!(build_mac_security_stdin_cmd("prod:API_KEY", "line1\nline2").is_err());
+        assert!(build_mac_security_stdin_cmd("prod:\nKEY", "ok").is_err());
     }
 }
