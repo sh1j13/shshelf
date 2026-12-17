@@ -4,7 +4,9 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-17
+
+工作空间完善与 TUI 交互统一版本（M2 里程碑）。
 
 ### Added
 
@@ -12,7 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - **资产索引**：`storage::index` 在每次保存后自动刷新 `<workspace>/store/index.json`（只保存轻量摘要与统计，绝不含环境变量值），并提供 `shshelf workspace status` / `reindex`。
   - **手动备份与安全恢复**：`storage::backup` 与 `shshelf backup create|list|preview|restore` 支持带清单的手动快照、备份列表、恢复差异预览与合法性校验、恢复前自动生成 `pre-restore` 保护备份，以及旧 schema 版本自动迁移。
   - **权限收紧与敏感信息保护**：`Guard::write_atomic_private` 在 Unix 下以 `0600` 权限原子写入 `assets.json`、`index.json`、`env.sh`、`aliases.sh` 与备份文件；`core::secret` 提供敏感脱敏与日志过滤，TUI Profile 面板与 Toast 默认隐藏敏感变量值（注意：隐藏显示与 `0600` 权限不等于加密存储，系统密钥环接入留待 Post-1.0）。
-- 单元测试 113 → 121（含旧 `Health` 缺 `deps` 与旧 v1 资产缺 `category` 的迁移回归测试）。
+- **TUI 交互完善**（Sprint 07）：
+  - **统一托管资产展示**：TUI 启动与刷新时同时扫描 `<workspace>/assets/scripts/` 并投影托管的环境变量（敏感值脱敏）、别名与 Compose 项目，五类资产均可统一浏览与搜索。
+  - **空状态、搜索引导与首次启动提示**：搜索无结果与空分类提供操作指引，首次创建工作空间时弹出快捷键引导，超长文件预览在 120 行处显示截断提示。
+  - **右侧详情增强**：展示资产的「托管/索引」状态与分类信息。
+- 单元测试 113 → 127（新增 `app` 筛选/状态机/脱敏单测、`ui` 极窄终端全模式渲染测试，以及旧 `Health` 缺 `deps` 与旧 v1 资产缺 `category` 的迁移回归测试）。
+
+### Changed
+
+- 恢复「`ui::draw` 纯读 `&App`」架构约束，将 `ensure_preview_loaded()` 移入事件循环。
+- 阻止直接运行目录或环境变量条目（未配置自定义启动命令时给出中文提示，不再触发 bash `Is a directory` 报错）。
+- 清理死字段 `App::pending_profile_name`。
 
 ## [0.3.0] - 2026-12-17
 

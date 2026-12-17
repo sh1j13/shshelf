@@ -24,7 +24,7 @@ const WARN: Color = Color::Rgb(0xe0, 0xaf, 0x68);
 const ERR: Color = Color::Rgb(0xf7, 0x76, 0x8e);
 const FAV: Color = Color::Rgb(0xe0, 0xaf, 0x68);
 
-pub fn draw(f: &mut Frame, app: &mut App) {
+pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
     let outer = Layout::default()
         .direction(Direction::Vertical)
@@ -284,24 +284,54 @@ fn draw_list(f: &mut Frame, app: &App, area: Rect) {
         })
         .collect();
 
+    if app.filtered.is_empty() {
+        let mut empty = vec![Line::raw("")];
+        if !app.search.trim().is_empty() {
+            empty.push(Line::from(Span::styled(
+                format!("没有匹配「{}」的条目", app.search.trim()),
+                Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+            )));
+            empty.push(Line::raw(""));
+            empty.push(Line::from(Span::styled(
+                "按 / 修改搜索 · 按 Esc 清空过滤",
+                Style::default().fg(MUTED),
+            )));
+            empty.push(Line::from(Span::styled(
+                "支持 @fav @warn @no-path 与 #tag 筛选",
+                Style::default().fg(MUTED).add_modifier(Modifier::DIM),
+            )));
+        } else {
+            empty.push(Line::from(Span::styled(
+                "当前分类下暂无条目",
+                Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+            )));
+            empty.push(Line::raw(""));
+            empty.push(Line::from(Span::styled(
+                "按 a 新建脚本 · Tab 切换分类 · ? 查看帮助",
+                Style::default().fg(MUTED),
+            )));
+        }
+        f.render_widget(
+            Paragraph::new(empty)
+                .alignment(Alignment::Center)
+                .wrap(Wrap { trim: true }),
+            inner,
+        );
+        return;
+    }
+
     let list = List::new(items)
         .highlight_style(Style::default().bg(BG_SEL))
         .highlight_symbol("▐ ");
-    let mut state = ListState::default().with_selected(if app.filtered.is_empty() {
-        None
-    } else {
-        Some(app.selected)
-    });
+    let mut state = ListState::default().with_selected(Some(app.selected));
     f.render_stateful_widget(list, inner, &mut state);
 }
 
-fn draw_preview(f: &mut Frame, app: &mut App, area: Rect) {
+fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
     let focused = app.focus == Focus::Preview;
     let block = panel("preview", focused);
     let inner = block.inner(area);
     f.render_widget(block, area);
-
-    app.ensure_preview_loaded();
 
     let Some(entry) = app.current() else {
         f.render_widget(
@@ -440,6 +470,13 @@ fn draw_preview(f: &mut Frame, app: &mut App, area: Rect) {
                         Span::styled(l.as_str(), Style::default().fg(MUTED)),
                     ]));
                 }
+                if app.preview_cache.as_ref().is_some_and(|c| c.truncated) {
+                    lines.push(Line::raw(""));
+                    lines.push(Line::from(Span::styled(
+                        "  ……（已截断，仅预览前 120 行，按 e 在编辑器查看完整内容）",
+                        Style::default().fg(WARN).add_modifier(Modifier::ITALIC),
+                    )));
+                }
             }
             None => lines.push(Line::from(Span::styled(
                 "  (二进制文件，无法文本预览)",
@@ -466,8 +503,32 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
         return;
     };
     let meta: Meta = app.data.meta_for(entry);
+    let asset = entry
+        .id
+        .parse::<crate::core::asset::AssetId>()
+        .ok()
+        .and_then(|id| app.data.asset(&id))
+        .or_else(|| app.data.asset(&crate::core::convert::asset_id(entry)));
     let mut lines: Vec<Line> = Vec::new();
     let wrap_w = (inner.width as usize).saturating_sub(2);
+
+    if let Some(a) = asset {
+        let mut badge = vec![Span::styled(
+            if a.managed { "托管" } else { "索引" },
+            Style::default()
+                .fg(if a.managed { OK } else { MUTED })
+                .add_modifier(Modifier::BOLD),
+        )];
+        if !a.category.is_empty() {
+            badge.push(Span::styled(" · 分类: ", Style::default().fg(MUTED)));
+            badge.push(Span::styled(
+                a.category.clone(),
+                Style::default().fg(ACCENT),
+            ));
+        }
+        lines.push(Line::from(badge));
+        lines.push(Line::raw(""));
+    }
 
     lines.push(Line::from(Span::styled(
         "备注",
@@ -1124,5 +1185,49 @@ mod tests {
         assert_eq!(truncate("ab中文cd", 5), "ab中…");
         assert_eq!(truncate("hello", 1), "…");
         assert_eq!(truncate("hello", 0), "");
+    }
+
+    #[test]
+    fn draw_never_panics_on_narrow_terminals_across_all_modes() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let base = std::env::temp_dir().join(format!("shshelf-ui-narrow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ws = crate::storage::Workspace::at(base.join("ws"));
+        let scripts = base.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+
+        let mut app = App::with_workspace(ws, scripts, None).unwrap();
+        app.entries.clear();
+        app.search = "nonexistent-query".into();
+        app.refilter();
+
+        let modes = [
+            Mode::Normal,
+            Mode::Help,
+            Mode::Profiles { selected: 0 },
+            Mode::Trash { selected: 0 },
+            Mode::Confirm {
+                message: "确认删除这个条目吗？".into(),
+                action: crate::app::ConfirmAction::DeleteEnv { index: 0 },
+            },
+            Mode::Input(crate::app::Input {
+                kind: crate::app::InputKind::Search,
+                env_index: None,
+                text: "中文搜索".into(),
+                cursor: 4,
+                history_index: None,
+            }),
+        ];
+
+        for (w, h) in [(20, 8), (40, 12), (100, 30)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            for mode in &modes {
+                app.mode = mode.clone();
+                term.draw(|f| draw(f, &app)).unwrap();
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

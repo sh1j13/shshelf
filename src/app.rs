@@ -187,6 +187,8 @@ pub struct PreviewCache {
     pub entry_id: String,
     /// `None` when the file is binary or unreadable as UTF-8 text.
     pub lines: Option<Vec<String>>,
+    /// True when the file had more lines than the preview limit.
+    pub truncated: bool,
 }
 
 pub struct App {
@@ -211,8 +213,6 @@ pub struct App {
     pub cwd: Option<PathBuf>,
     /// Set between the env-name and env-value prompts when adding a new env var.
     pub pending_env_key: Option<String>,
-    /// Profile name being typed while creating one.
-    pub pending_profile_name: Option<String>,
     /// Profile being edited when adding a variable from the panel.
     pub pending_profile: Option<String>,
     /// Whether scanning includes system directories like /usr/bin.
@@ -232,6 +232,7 @@ impl App {
         script_dir: PathBuf,
         cwd: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
+        let first_run = !workspace.assets_file().exists();
         workspace.init()?;
         let data = JsonRepository::new().load(&workspace)?;
         let include_system = std::env::var_os("SHSHELF_SYSTEM").is_some();
@@ -255,11 +256,16 @@ impl App {
             should_quit: false,
             cwd,
             pending_env_key: None,
-            pending_profile_name: None,
             pending_profile: None,
             include_system,
         };
         app.reload()?;
+        if first_run {
+            app.notify(
+                "欢迎使用 shshelf！按 / 搜索 · a 新建脚本 · P 管理 Profile · ? 查看快捷键",
+                false,
+            );
+        }
         Ok(app)
     }
 
@@ -276,6 +282,13 @@ impl App {
         let mut scripts = model::scan_script_dir(&self.script_dir);
         entries.append(&mut scripts);
 
+        // Also scan managed scripts stored inside `<workspace>/assets/scripts/`.
+        let managed_scripts_dir = self.workspace.scripts_dir();
+        if managed_scripts_dir.is_dir() && managed_scripts_dir != self.script_dir {
+            let mut managed = model::scan_script_dir(&managed_scripts_dir);
+            entries.append(&mut managed);
+        }
+
         // Deduplicate file-backed entries (e.g. a script in scripts/ that is also
         // linked onto PATH) without dropping distinct RC variables/aliases.
         let mut seen_real = std::collections::HashSet::new();
@@ -287,6 +300,98 @@ impl App {
             seen_real.insert(real)
         });
 
+        // Rebuild the persisted asset list from the fresh scan before projecting
+        // managed non-file assets (Environment / Alias / Compose) so their rich
+        // AssetData payloads are never overwritten by the Entry adapter.
+        self.data.sync_assets(&entries);
+
+        // Project managed Environment, Alias, and Compose assets into the TUI
+        // list so all five asset types can be browsed and searched uniformly.
+        for asset in self.data.assets.values() {
+            if !asset.managed {
+                continue;
+            }
+            match &asset.data {
+                crate::core::asset::AssetData::Environment(e) => {
+                    let masked = crate::core::secret::mask_if_secret(&e.value, e.secret, false);
+                    entries.push(Entry {
+                        id: asset.id.to_string(),
+                        name: e.key.clone(),
+                        kind: Kind::Variable,
+                        source: Source::Rc(PathBuf::from(format!("profile:{}", e.profile_id))),
+                        path: PathBuf::from(masked),
+                        origin: Some(PathBuf::from(format!("profile:{}", e.profile_id))),
+                        path_dir: None,
+                        in_path: true,
+                        executable: false,
+                        size: 0,
+                        modified: None,
+                        auto_note: if asset.description.is_empty() {
+                            None
+                        } else {
+                            Some(asset.description.clone())
+                        },
+                        line_no: None,
+                        raw_def: Some(format!("export {}={}", e.key, masked)),
+                        health: model::Health::default(),
+                    });
+                }
+                crate::core::asset::AssetData::Alias(al) => {
+                    let sh = if al.shell.is_empty() { "sh" } else { &al.shell };
+                    entries.push(Entry {
+                        id: asset.id.to_string(),
+                        name: al.alias_name.clone(),
+                        kind: Kind::Alias,
+                        source: Source::Rc(PathBuf::from(format!("managed:{sh}"))),
+                        path: PathBuf::from(&al.command),
+                        origin: Some(PathBuf::from(format!("managed:{sh}"))),
+                        path_dir: None,
+                        in_path: true,
+                        executable: false,
+                        size: 0,
+                        modified: None,
+                        auto_note: if asset.description.is_empty() {
+                            None
+                        } else {
+                            Some(asset.description.clone())
+                        },
+                        line_no: None,
+                        raw_def: Some(format!("alias {}='{}'", al.alias_name, al.command)),
+                        health: model::Health::default(),
+                    });
+                }
+                crate::core::asset::AssetData::Compose(c) => {
+                    let real = std::fs::canonicalize(&c.project_path)
+                        .unwrap_or_else(|_| c.project_path.clone());
+                    if seen_real.insert(real) {
+                        let svc_summary = if c.services.is_empty() {
+                            "Compose 项目".to_string()
+                        } else {
+                            format!("Compose 服务: {}", c.services.join(", "))
+                        };
+                        entries.push(Entry {
+                            id: asset.id.to_string(),
+                            name: c.project_name.clone(),
+                            kind: Kind::Directory,
+                            source: Source::ScriptDir(self.workspace.compose_dir()),
+                            path: c.project_path.clone(),
+                            origin: None,
+                            path_dir: None,
+                            in_path: false,
+                            executable: false,
+                            size: 0,
+                            modified: None,
+                            auto_note: Some(svc_summary),
+                            line_no: None,
+                            raw_def: None,
+                            health: model::Health::default(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+
         // Stable ordering: favorites first, then name.
         entries.sort_by(|a, b| {
             let fa = self.data.meta_for(a).favorite;
@@ -294,9 +399,6 @@ impl App {
             fb.cmp(&fa)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
-        // Rebuild the persisted asset list from the fresh scan, carrying notes,
-        // tags and run history forward; assets without a matching entry are kept.
-        self.data.sync_assets(&entries);
         self.entries = entries;
         self.preview_cache = None;
         self.refilter();
@@ -426,8 +528,15 @@ impl App {
             return;
         }
         let entry_id = entry.id.clone();
-        let lines = read_preview_head(&entry.path, 120).ok();
-        self.preview_cache = Some(PreviewCache { entry_id, lines });
+        let (lines, truncated) = match read_preview_head(&entry.path, 120) {
+            Ok((l, trunc)) => (Some(l), trunc),
+            Err(_) => (None, false),
+        };
+        self.preview_cache = Some(PreviewCache {
+            entry_id,
+            lines,
+            truncated,
+        });
     }
 
     fn reset_pane_state(&mut self) {
@@ -868,17 +977,222 @@ impl App {
     }
 }
 
-fn read_preview_head(path: &std::path::Path, max_lines: usize) -> std::io::Result<Vec<String>> {
+fn read_preview_head(
+    path: &std::path::Path,
+    max_lines: usize,
+) -> std::io::Result<(Vec<String>, bool)> {
     use std::io::{BufRead, BufReader};
     let f = std::fs::File::open(path)?;
     let reader = BufReader::new(f);
     let mut out = Vec::new();
-    for line in reader.lines().take(max_lines) {
+    let mut truncated = false;
+    for (idx, line) in reader.lines().enumerate() {
         let line = line?;
         if line.contains('\0') {
             return Err(std::io::Error::other("binary"));
         }
+        if idx >= max_lines {
+            truncated = true;
+            break;
+        }
         out.push(line);
     }
-    Ok(out)
+    Ok((out, truncated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempAppEnv {
+        ws: Workspace,
+        scripts: PathBuf,
+    }
+
+    impl TempAppEnv {
+        fn new(name: &str) -> Self {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let base =
+                std::env::temp_dir().join(format!("shshelf-app-{name}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let ws = Workspace::at(base.join("ws"));
+            ws.init().unwrap();
+            let scripts = base.join("scripts");
+            std::fs::create_dir_all(&scripts).unwrap();
+            Self { ws, scripts }
+        }
+    }
+
+    impl Drop for TempAppEnv {
+        fn drop(&mut self) {
+            if let Some(parent) = self.ws.root().parent() {
+                let _ = std::fs::remove_dir_all(parent);
+            }
+        }
+    }
+
+    fn make_entry(id: &str, name: &str, kind: Kind, in_path: bool, ok: bool) -> Entry {
+        let health = model::Health {
+            not_executable: !ok,
+            ..Default::default()
+        };
+        Entry {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            source: if matches!(kind, Kind::Variable | Kind::Alias) {
+                Source::Rc(PathBuf::from("~/.zshrc"))
+            } else if in_path {
+                Source::Path
+            } else {
+                Source::ScriptDir(PathBuf::from("/tmp/scripts"))
+            },
+            path: PathBuf::from(format!("/tmp/{name}")),
+            origin: None,
+            path_dir: None,
+            in_path,
+            executable: ok,
+            size: 10,
+            modified: None,
+            auto_note: None,
+            line_no: None,
+            raw_def: None,
+            health,
+        }
+    }
+
+    #[test]
+    fn flags_and_tags_matching() {
+        let e = make_entry("script:/a.sh", "a.sh", Kind::Script, false, false);
+        let m = Meta {
+            favorite: true,
+            tags: vec!["Backup".into(), "db".into()],
+            ..Default::default()
+        };
+
+        assert!(flags_match(
+            &["no-path".into(), "warn".into(), "fav".into()],
+            &e,
+            &m
+        ));
+        assert!(!flags_match(&["path".into()], &e, &m));
+        assert!(!flags_match(&["unknown-flag".into()], &e, &m));
+
+        assert!(tags_match(&["backup".into(), "db".into()], &m));
+        assert!(!tags_match(&["backup".into(), "net".into()], &m));
+    }
+
+    #[test]
+    fn refilter_ranks_favorites_first_and_filters_by_tab_and_query() {
+        let env = TempAppEnv::new("refilter");
+        let mut app = App::with_workspace(env.ws.clone(), env.scripts.clone(), None).unwrap();
+
+        let e1 = make_entry("script:/a.sh", "alpha.sh", Kind::Script, false, true);
+        let e2 = make_entry("script:/b.sh", "beta.sh", Kind::Script, false, true);
+        let e3 = make_entry("rc:z:var:PORT", "PORT", Kind::Variable, true, true);
+
+        app.data.set_tags(&e2, vec!["ops".into()]);
+        app.data.toggle_favorite(&e2);
+        app.entries = vec![e1, e2, e3];
+
+        app.tab = Tab::Scripts;
+        app.search.clear();
+        app.refilter();
+        assert_eq!(app.filtered.len(), 2);
+        // Favorite beta.sh comes before alpha.sh.
+        assert_eq!(app.entries[app.filtered[0]].name, "beta.sh");
+
+        app.search = "#ops".into();
+        app.refilter();
+        assert_eq!(app.filtered.len(), 1);
+        assert_eq!(app.entries[app.filtered[0]].name, "beta.sh");
+
+        app.tab = Tab::Env;
+        app.search.clear();
+        app.refilter();
+        assert_eq!(app.filtered.len(), 1);
+        assert_eq!(app.entries[app.filtered[0]].name, "PORT");
+    }
+
+    #[test]
+    fn tab_focus_and_input_mode_transitions() {
+        let env = TempAppEnv::new("modes");
+        let mut app = App::with_workspace(env.ws.clone(), env.scripts.clone(), None).unwrap();
+
+        assert_eq!(app.tab, Tab::All);
+        app.next_tab();
+        assert_eq!(app.tab, Tab::Favorites);
+        app.prev_tab();
+        assert_eq!(app.tab, Tab::All);
+
+        assert_eq!(app.focus, Focus::List);
+        app.focus_right();
+        assert_eq!(app.focus, Focus::Preview);
+        app.focus_right();
+        assert_eq!(app.focus, Focus::Detail);
+        app.focus_left();
+        assert_eq!(app.focus, Focus::Preview);
+
+        app.start_input(InputKind::Search);
+        assert!(matches!(app.mode, Mode::Input(ref i) if i.kind == InputKind::Search));
+        if let Mode::Input(ref mut inp) = app.mode {
+            inp.text = "hello".into();
+        }
+        app.commit_input();
+        assert!(matches!(app.mode, Mode::Normal));
+        assert_eq!(app.search, "hello");
+    }
+
+    #[test]
+    fn preview_head_reports_truncation_beyond_limit() {
+        let env = TempAppEnv::new("trunc");
+        let p = env.scripts.join("long.sh");
+        let content: String = (1..=150).map(|i| format!("echo {i}\n")).collect();
+        std::fs::write(&p, content).unwrap();
+
+        let (lines, truncated) = read_preview_head(&p, 120).unwrap();
+        assert_eq!(lines.len(), 120);
+        assert!(truncated);
+
+        let short = env.scripts.join("short.sh");
+        std::fs::write(&short, "#!/bin/sh\necho ok\n").unwrap();
+        let (lines2, truncated2) = read_preview_head(&short, 120).unwrap();
+        assert_eq!(lines2.len(), 2);
+        assert!(!truncated2);
+    }
+
+    #[test]
+    fn reload_projects_managed_env_with_secret_masked() {
+        let env = TempAppEnv::new("managed-proj");
+        let mut data = WorkspaceData::new();
+        crate::assets::environment::create_env(
+            &mut data,
+            Some("prod"),
+            "SECRET_KEY",
+            "PLAIN_TEXT_NEVER_SHOWN",
+            "密钥",
+            true,
+            true,
+        )
+        .unwrap();
+        JsonRepository::new().save(&env.ws, &data).unwrap();
+
+        let app = App::with_workspace(env.ws.clone(), env.scripts.clone(), None).unwrap();
+        let found = app
+            .entries
+            .iter()
+            .find(|e| e.name == "SECRET_KEY")
+            .expect("managed env should be visible in TUI");
+        assert_eq!(found.path.to_string_lossy(), crate::core::secret::MASK);
+        assert!(
+            !found
+                .raw_def
+                .as_deref()
+                .unwrap_or("")
+                .contains("PLAIN_TEXT_NEVER_SHOWN")
+        );
+    }
 }

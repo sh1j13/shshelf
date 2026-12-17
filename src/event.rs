@@ -23,6 +23,9 @@ pub fn run(mut app: App) -> anyhow::Result<()> {
 
 fn event_loop(terminal: &mut Tui, app: &mut App) -> anyhow::Result<()> {
     loop {
+        // Populate the preview cache before rendering so `ui::draw` stays a
+        // pure read-only view of `App`.
+        app.ensure_preview_loaded();
         terminal.draw(|f| ui::draw(f, app))?;
 
         if event::poll(Duration::from_millis(250))? {
@@ -229,7 +232,6 @@ fn handle_profiles(app: &mut App, key: KeyEvent, selected: usize) {
         // `n` means "no profile": clear the active one.
         KeyCode::Char('n') => app.clear_profile(),
         KeyCode::Char('a') => {
-            app.pending_profile_name = None;
             app.mode = Mode::Input(Input {
                 kind: InputKind::NewProfile,
                 env_index: None,
@@ -410,6 +412,24 @@ fn run_current_with_args(
         return Ok(());
     };
     let meta = app.data.meta_for(&entry);
+    // Prevent running directories or read-only definitions as shell binaries
+    // unless the user explicitly configured a custom launch command.
+    if meta.command.trim().is_empty() {
+        match entry.kind {
+            crate::model::Kind::Directory => {
+                app.notify(
+                    "目录条目无法直接运行（按 c 可配置自定义启动命令，Compose 请用 shshelf compose up）",
+                    true,
+                );
+                return Ok(());
+            }
+            crate::model::Kind::Variable => {
+                app.notify("环境变量定义无法直接运行（可用 --export-env 导出）", true);
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
     let profile_vars = app.data.active_profile_vars();
     let command = launch::build_command_with_args(&entry, &meta, args, &profile_vars);
 
