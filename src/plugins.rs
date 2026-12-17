@@ -10,9 +10,12 @@
 //! content digest — requires explicit user confirmation before running.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
 
 use crate::model::is_executable;
 use crate::storage::Workspace;
@@ -20,6 +23,52 @@ use crate::storage::repository::{PluginRunRecord, TrustedPlugin, WorkspaceData};
 
 const PLUGIN_PREFIX: &str = "shshelf-";
 const MAX_PLUGIN_HISTORY: usize = 50;
+
+/// Execution privilege mode for running a plugin.
+///
+/// Trust (`TrustStatus`) and isolation (`ExecutionMode`) are orthogonal:
+/// a trusted plugin can still be executed in `Restricted` mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionMode {
+    /// Execute directly with the current user's normal privileges.
+    Normal,
+    /// Execute inside an OS-enforced restricted sandbox (Linux `bwrap` prototype).
+    /// Fails closed if the sandbox backend is unavailable; never silently
+    /// downgrades to `Normal`.
+    Restricted,
+}
+
+/// Optional companion metadata stored next to a plugin at
+/// `<plugin_file>.manifest.json`.
+///
+/// NOTE: Manifest metadata is purely informational and is NEVER treated as a
+/// cryptographic signature.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginManifest {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub minimum_shshelf_version: String,
+    #[serde(default)]
+    pub required_permissions: Vec<String>,
+}
+
+/// Load optional companion `<plugin_file>.manifest.json` if present.
+pub fn load_plugin_manifest(plugin_path: &Path) -> Option<PluginManifest> {
+    let mut os = plugin_path.as_os_str().to_os_string();
+    os.push(".manifest.json");
+    let manifest_path = PathBuf::from(os);
+    let raw = std::fs::read_to_string(manifest_path).ok()?;
+    serde_json::from_str::<PluginManifest>(&raw).ok()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginInfo {
@@ -159,13 +208,87 @@ pub fn record_run(data: &mut WorkspaceData, record: PluginRunRecord) {
     data.plugin_history.truncate(MAX_PLUGIN_HISTORY);
 }
 
-/// Execute a verified plugin by canonical path after re-checking its SHA-256
-/// digest right before spawning to narrow path/content swap races.
+/// Check whether a plugin file is world-writable on Unix (`o+w`), which would
+/// allow other local users to tamper with the executable.
+pub fn is_world_writable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| (m.permissions().mode() & 0o002) != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Build the argv for Linux Bubblewrap (`bwrap`) restricted plugin execution.
+///
+/// Fails closed if `bwrap_available` is false or on non-Linux targets — never
+/// silently downgrades to normal user-privilege execution.
+pub fn build_restricted_argv_with(
+    bwrap_available: bool,
+    is_linux: bool,
+    plugin_path: &Path,
+    args: &[String],
+) -> anyhow::Result<(String, Vec<String>)> {
+    if !is_linux {
+        anyhow::bail!(
+            "当前平台暂不支持 --restricted 插件沙箱原型（仅 Linux 支持 Bubblewrap）；为避免静默降级为普通权限已中止"
+        );
+    }
+    if !bwrap_available {
+        anyhow::bail!(
+            "未检测到 Bubblewrap (`bwrap`)，无法启用 --restricted 受限执行模式；为避免静默降级为普通权限已中止（请安装 bubblewrap 或移除 --restricted）"
+        );
+    }
+    let mut bwrap_args = vec![
+        "--ro-bind".to_string(),
+        "/".to_string(),
+        "/".to_string(),
+        "--dev".to_string(),
+        "/dev".to_string(),
+        "--proc".to_string(),
+        "/proc".to_string(),
+        "--tmpfs".to_string(),
+        "/tmp".to_string(),
+        "--unshare-net".to_string(),
+        "--die-with-parent".to_string(),
+        "--".to_string(),
+        plugin_path.display().to_string(),
+    ];
+    bwrap_args.extend(args.iter().cloned());
+    Ok(("bwrap".to_string(), bwrap_args))
+}
+
+/// Execute a verified plugin by canonical path after fd-anchored SHA-256
+/// verification and file-identity checks.
 pub fn run_verified_plugin(
     workspace: &Workspace,
     plugin: &PluginInfo,
     expected_sha256: &str,
     args: &[String],
+) -> anyhow::Result<PluginRunRecord> {
+    run_verified_plugin_with_mode(workspace, plugin, expected_sha256, args, ExecutionMode::Normal)
+}
+
+/// Execute a verified plugin in the requested [`ExecutionMode`].
+///
+/// Security checks performed before spawning:
+/// 1. Re-canonicalize `plugin.path` and verify it still matches `plugin.canonical_path`.
+/// 2. Open the canonical path once, verify regular file & non-world-writable mode
+///    (`fstat` on the open fd), and compute SHA-256 directly from that fd.
+/// 3. On Unix, re-verify `(st_dev, st_ino)` matches immediately before spawning.
+/// 4. If `ExecutionMode::Restricted` is requested, enforce sandbox backend or fail closed.
+pub fn run_verified_plugin_with_mode(
+    workspace: &Workspace,
+    plugin: &PluginInfo,
+    expected_sha256: &str,
+    args: &[String],
+    mode: ExecutionMode,
 ) -> anyhow::Result<PluginRunRecord> {
     let recheck_canon = std::fs::canonicalize(&plugin.path)
         .map_err(|e| anyhow::anyhow!("插件路径已不可访问: {e}"))?;
@@ -177,7 +300,31 @@ pub fn run_verified_plugin(
             recheck_canon.display()
         );
     }
-    let recheck_hash = file_sha256_hex(&recheck_canon)?;
+
+    let mut file = std::fs::File::open(&recheck_canon)
+        .map_err(|e| anyhow::anyhow!("打开插件文件 {} 失败: {e}", recheck_canon.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| anyhow::anyhow!("读取插件元数据失败: {e}"))?;
+    if !meta.is_file() {
+        anyhow::bail!("安全中止：插件 '{}' 不是普通文件", plugin.name);
+    }
+    #[cfg(unix)]
+    let expected_identity = {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if (meta.permissions().mode() & 0o002) != 0 {
+            anyhow::bail!(
+                "安全中止：插件 '{}' 具有全局可写权限（o+w），存在本地篡改风险（请先执行 chmod o-w）",
+                plugin.name
+            );
+        }
+        (meta.dev(), meta.ino())
+    };
+
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| anyhow::anyhow!("读取插件内容失败: {e}"))?;
+    let recheck_hash = sha256_hex(&bytes);
     if recheck_hash != expected_sha256 {
         anyhow::bail!(
             "安全中止：插件 '{}' 的内容校验和在执行前发生变化",
@@ -185,14 +332,43 @@ pub fn run_verified_plugin(
         );
     }
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let pre_spawn_meta = std::fs::metadata(&recheck_canon)
+            .map_err(|e| anyhow::anyhow!("执行前核验插件文件身份失败: {e}"))?;
+        if (pre_spawn_meta.dev(), pre_spawn_meta.ino()) != expected_identity {
+            anyhow::bail!(
+                "安全中止：插件 '{}' 的底层文件身份（dev/inode）在校验后发生变化",
+                plugin.name
+            );
+        }
+    }
+
     let started = Instant::now();
     let at = now_unix();
-    let status = Command::new(&recheck_canon)
-        .args(args)
-        .env(crate::storage::workspace::WORKSPACE_ENV, workspace.root())
-        .env("SHSHELF_VERSION", env!("CARGO_PKG_VERSION"))
-        .status()
-        .map_err(|e| anyhow::anyhow!("执行插件 {} 失败: {e}", recheck_canon.display()))?;
+    let status = match mode {
+        ExecutionMode::Normal => Command::new(&recheck_canon)
+            .args(args)
+            .env(crate::storage::workspace::WORKSPACE_ENV, workspace.root())
+            .env("SHSHELF_VERSION", env!("CARGO_PKG_VERSION"))
+            .status()
+            .map_err(|e| anyhow::anyhow!("执行插件 {} 失败: {e}", recheck_canon.display()))?,
+        ExecutionMode::Restricted => {
+            let (prog, bwrap_args) = build_restricted_argv_with(
+                crate::model::command_exists("bwrap"),
+                cfg!(target_os = "linux"),
+                &recheck_canon,
+                args,
+            )?;
+            Command::new(&prog)
+                .args(&bwrap_args)
+                .env(crate::storage::workspace::WORKSPACE_ENV, workspace.root())
+                .env("SHSHELF_VERSION", env!("CARGO_PKG_VERSION"))
+                .status()
+                .map_err(|e| anyhow::anyhow!("以受限模式执行插件 {} 失败: {e}", plugin.name))?
+        }
+    };
 
     Ok(PluginRunRecord {
         plugin: plugin.name.clone(),
@@ -392,5 +568,73 @@ mod tests {
 
         assert!(!is_valid_plugin_name("../evil"));
         assert!(!is_valid_plugin_name(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn world_writable_and_symlink_replaced_plugins_are_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let env = TempPluginEnv::new("sec-checks");
+        let plugin_path = env.ws.plugins_dir().join("shshelf-ww");
+        env.ws
+            .guard()
+            .write(&plugin_path, b"#!/bin/sh\necho ok\n")
+            .unwrap();
+        std::fs::set_permissions(&plugin_path, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        let list = discover_plugins_in(&[(env.ws.plugins_dir(), "workspace")]);
+        let p = &list[0];
+        let hash = file_sha256_hex(&p.canonical_path).unwrap();
+        assert!(is_world_writable(&p.canonical_path));
+        let err = run_verified_plugin(&env.ws, p, &hash, &[]).unwrap_err();
+        assert!(err.to_string().contains("全局可写"));
+
+        // Fix permissions, then replace the plugin path with a symlink to another file.
+        std::fs::set_permissions(&plugin_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let other = env.ws.plugins_dir().join("other-bin");
+        env.ws
+            .guard()
+            .write(&other, b"#!/bin/sh\necho ok\n")
+            .unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_file(&plugin_path).unwrap();
+        std::os::unix::fs::symlink(&other, &plugin_path).unwrap();
+
+        // Even with identical content hash, canonical path mismatch must abort.
+        let sym_err = run_verified_plugin(&env.ws, p, &hash, &[]).unwrap_err();
+        assert!(sym_err.to_string().contains("规范路径"));
+    }
+
+    #[test]
+    fn restricted_mode_fails_closed_without_bwrap_or_linux_and_loads_manifest() {
+        let p = Path::new("/tmp/shshelf-demo");
+        // Missing bwrap on Linux -> must fail closed.
+        assert!(build_restricted_argv_with(false, true, p, &[]).is_err());
+        // Non-Linux -> must fail closed even if bwrap were true.
+        assert!(build_restricted_argv_with(true, false, p, &[]).is_err());
+        // Linux + bwrap -> produces read-only root + unshare-net argv.
+        let (prog, argv) =
+            build_restricted_argv_with(true, true, p, &["--flag".to_string()]).unwrap();
+        assert_eq!(prog, "bwrap");
+        assert!(argv.contains(&"--unshare-net".to_string()));
+        assert!(argv.contains(&"--ro-bind".to_string()));
+        assert_eq!(argv.last().map(String::as_str), Some("--flag"));
+
+        // Companion manifest loads cleanly when present.
+        let env = TempPluginEnv::new("manifest");
+        let plug = env.ws.plugins_dir().join("shshelf-meta");
+        env.ws.guard().write(&plug, b"#!/bin/sh\n").unwrap();
+        let manifest_path = env.ws.plugins_dir().join("shshelf-meta.manifest.json");
+        env.ws
+            .guard()
+            .write(
+                &manifest_path,
+                br#"{"name":"meta","version":"1.0.0","author":"tester","required_permissions":["filesystem-read"]}"#,
+            )
+            .unwrap();
+        let m = load_plugin_manifest(&plug).expect("manifest should load");
+        assert_eq!(m.version, "1.0.0");
+        assert_eq!(m.author, "tester");
+        assert_eq!(m.required_permissions, vec!["filesystem-read"]);
     }
 }

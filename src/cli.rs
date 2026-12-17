@@ -1523,7 +1523,7 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
     match sub {
         "-h" | "--help" | "help" => {
             println!(
-                "用法:\n  shshelf plugin list\n  shshelf plugin run <name> [--trust|--yes] [--] [args...]\n  shshelf plugin trust <name> [--yes]\n  shshelf plugin untrust <name>\n  shshelf plugin verify <name>\n  shshelf plugin history"
+                "用法:\n  shshelf plugin list\n  shshelf plugin run <name> [--restricted] [--trust|--yes] [--] [args...]\n  shshelf plugin trust <name> [--yes]\n  shshelf plugin untrust <name>\n  shshelf plugin verify <name>\n  shshelf plugin history\n\n说明:\n  --restricted  使用受限沙箱模式执行（Linux Bubblewrap 原型；沙箱不可用时失败关闭，绝不静默降级）\n  --trust       非交互模式下核对后显式信任并运行"
             );
             Ok(())
         }
@@ -1571,13 +1571,18 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
         "run" => {
             let name = rest
                 .first()
-                .context("用法: shshelf plugin run <name> [--trust|--yes] [args...]")?;
+                .context("用法: shshelf plugin run <name> [--restricted] [--trust|--yes] [args...]")?;
             let mut auto_trust = false;
+            let mut exec_mode = plugins::ExecutionMode::Normal;
             let mut idx = 1;
             while idx < rest.len() {
                 match rest[idx].as_str() {
                     "--trust" | "--yes" | "-y" => {
                         auto_trust = true;
+                        idx += 1;
+                    }
+                    "--restricted" => {
+                        exec_mode = plugins::ExecutionMode::Restricted;
                         idx += 1;
                     }
                     "--" => {
@@ -1638,7 +1643,13 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
                 }
             }
 
-            let rec = plugins::run_verified_plugin(workspace, &plugin, &current_hash, extra)?;
+            let rec = plugins::run_verified_plugin_with_mode(
+                workspace,
+                &plugin,
+                &current_hash,
+                extra,
+                exec_mode,
+            )?;
             let code = rec.exit_code;
             plugins::record_run(&mut data, rec);
             repo.save(workspace, &data)?;
@@ -1711,6 +1722,25 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
             println!("  规范路径: {}", plugin.canonical_path.display());
             println!("  SHA-256:  {}", current_hash);
             println!("  信任状态: {}", status.label());
+            println!("  签名状态: 未签名（仅 SHA-256 内容校验）");
+            if plugins::is_world_writable(&plugin.canonical_path) {
+                println!("  权限告警: ⚠ 文件具有全局可写权限（o+w），执行前将被拒绝");
+            }
+            if let Some(m) = plugins::load_plugin_manifest(&plugin.canonical_path) {
+                println!("  清单元数据（仅供参考，不代表数字签名）:");
+                if !m.version.is_empty() {
+                    println!("    版本: {}", m.version);
+                }
+                if !m.author.is_empty() {
+                    println!("    作者: {}", m.author);
+                }
+                if !m.source.is_empty() {
+                    println!("    来源: {}", m.source);
+                }
+                if !m.required_permissions.is_empty() {
+                    println!("    声明权限: {}", m.required_permissions.join(", "));
+                }
+            }
             if let plugins::TrustStatus::Changed {
                 prev_path,
                 prev_sha256,
