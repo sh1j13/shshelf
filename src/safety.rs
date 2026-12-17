@@ -1499,4 +1499,61 @@ mod tests {
         }
         writer.join().unwrap();
     }
+
+    /// P1-01: concurrently swap an intermediate subdirectory between a real
+    /// directory and a symlink pointing outside the workspace while `Guard`
+    /// writes/removes nested files. The outside directory must never be written
+    /// to or have files removed.
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_intermediate_dir_swap_never_modifies_outside_target() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let root = tmp_root("dir-race");
+        let outside = tmp_root("dir-race-out");
+        let outside_victim = outside.join("victim.txt");
+        std::fs::write(&outside_victim, b"OUTSIDE_UNTOUCHED").unwrap();
+
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let nested_target = sub.join("victim.txt");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let sub_bg = sub.clone();
+        let outside_bg = outside.to_path_buf();
+
+        let attacker = std::thread::spawn(move || {
+            let mut i = 0u32;
+            while !stop_bg.load(Ordering::Relaxed) {
+                let _ = std::fs::remove_dir_all(&sub_bg);
+                let _ = std::fs::remove_file(&sub_bg);
+                if i % 2 == 0 {
+                    let _ = std::os::unix::fs::symlink(&outside_bg, &sub_bg);
+                } else {
+                    let _ = std::fs::create_dir_all(&sub_bg);
+                }
+                i = i.wrapping_add(1);
+            }
+        });
+
+        let g = Guard::new(root.to_path_buf());
+        for _ in 0..300 {
+            let _ = g.write(&nested_target, b"ATTACKED");
+            let _ = g.write_atomic_private(&nested_target, b"ATTACKED_ATOMIC");
+            let _ = g.remove(&nested_target);
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        attacker.join().unwrap();
+
+        assert_eq!(
+            std::fs::read(&outside_victim).unwrap(),
+            b"OUTSIDE_UNTOUCHED",
+            "intermediate dir swap race must never modify or delete outside victim"
+        );
+    }
 }
