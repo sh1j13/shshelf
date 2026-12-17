@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2026-12-17
+
+### Added
+
+- **内置 6 套默认 TUI 主题**（`src/theme.rs`）：`tokyo-night`（默认）、`catppuccin-mocha`、`gruvbox-dark`、`nord`、`dracula`、`solarized-light`。
+- 支持在 TUI 中按 `M` 一键循环切换并持久化到工作空间，也可通过 `shshelf theme list|set <name>` 或 `$SHSHELF_THEME` 环境变量指定。
+
 ## [1.1.0] - 2026-12-17
 
 完整能力增强版：Profiles 与 Shell 统一加载器、Profile 差异比较、五类资产统一健康检查、Fish Shell 支持、系统密钥环接入与轻量插件机制。

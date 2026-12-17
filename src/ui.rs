@@ -13,18 +13,10 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{App, Focus, InputKind, Mode, Tab};
 use crate::model::{Kind, Meta};
 
-const ACCENT: Color = Color::Rgb(0x7a, 0xa2, 0xf7);
-const ACCENT_DIM: Color = Color::Rgb(0x4c, 0x6a, 0xa3);
-const FG: Color = Color::Rgb(0xc0, 0xca, 0xf5);
-const MUTED: Color = Color::Rgb(0x6c, 0x70, 0x86);
-const BG_PANEL: Color = Color::Rgb(0x1e, 0x1e, 0x2e);
-const BG_SEL: Color = Color::Rgb(0x2a, 0x2e, 0x4a);
-const OK: Color = Color::Rgb(0x9c, 0xcf, 0xd8);
-const WARN: Color = Color::Rgb(0xe0, 0xaf, 0x68);
-const ERR: Color = Color::Rgb(0xf7, 0x76, 0x8e);
-const FAV: Color = Color::Rgb(0xe0, 0xaf, 0x68);
+use crate::theme::Theme;
 
 pub fn draw(f: &mut Frame, app: &App) {
+    let t = app.theme();
     let area = f.area();
     let outer = Layout::default()
         .direction(Direction::Vertical)
@@ -35,7 +27,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         ])
         .split(area);
 
-    draw_header(f, app, outer[0]);
+    draw_header(f, app, outer[0], t);
 
     let main = Layout::default()
         .direction(Direction::Horizontal)
@@ -46,26 +38,26 @@ pub fn draw(f: &mut Frame, app: &App) {
         ])
         .split(outer[1]);
 
-    draw_list(f, app, main[0]);
-    draw_preview(f, app, main[1]);
-    draw_details(f, app, main[2]);
-    draw_status(f, app, outer[2]);
+    draw_list(f, app, main[0], t);
+    draw_preview(f, app, main[1], t);
+    draw_details(f, app, main[2], t);
+    draw_status(f, app, outer[2], t);
 
     match &app.mode {
-        Mode::Input(input) => draw_input(f, app, input),
-        Mode::Help => draw_help(f, area),
-        Mode::Confirm { message, .. } => draw_confirm(f, message, area),
-        Mode::Profiles { selected } => draw_profiles(f, app, *selected, area),
-        Mode::Trash { selected } => draw_trash(f, app, *selected, area),
+        Mode::Input(input) => draw_input(f, app, input, t),
+        Mode::Help => draw_help(f, area, t),
+        Mode::Confirm { message, .. } => draw_confirm(f, message, area, t),
+        Mode::Profiles { selected } => draw_profiles(f, app, *selected, area, t),
+        Mode::Trash { selected } => draw_trash(f, app, *selected, area, t),
         Mode::Normal => {}
     }
 }
 
-fn panel(title: &str, focused: bool) -> Block<'_> {
+fn panel(title: &str, focused: bool, t: Theme) -> Block<'_> {
     let border = if focused {
-        Style::default().fg(ACCENT)
+        Style::default().fg(t.accent)
     } else {
-        Style::default().fg(ACCENT_DIM)
+        Style::default().fg(t.accent_dim)
     };
     Block::default()
         .borders(Borders::ALL)
@@ -75,16 +67,16 @@ fn panel(title: &str, focused: bool) -> Block<'_> {
             BorderType::Rounded
         })
         .border_style(border)
-        .style(Style::default().bg(BG_PANEL))
+        .style(Style::default().bg(t.bg_panel))
         .title(Span::styled(
             format!(" {title} "),
             Style::default()
-                .fg(if focused { ACCENT } else { MUTED })
+                .fg(if focused { t.accent } else { t.muted })
                 .add_modifier(Modifier::BOLD),
         ))
 }
 
-fn draw_header(f: &mut Frame, app: &App, area: Rect) {
+fn draw_header(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     let header = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Length(14), Constraint::Min(20)])
@@ -92,15 +84,15 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
 
     let logo = Paragraph::new(vec![
         Line::from(vec![
-            Span::styled(" ◆ ", Style::default().fg(ACCENT)),
+            Span::styled(" ◆ ", Style::default().fg(t.accent)),
             Span::styled(
                 "shshelf",
-                Style::default().fg(FG).add_modifier(Modifier::BOLD),
+                Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
             ),
         ]),
         Line::from(Span::styled(
             " 脚本 · 环境",
-            Style::default().fg(MUTED).add_modifier(Modifier::DIM),
+            Style::default().fg(t.muted).add_modifier(Modifier::DIM),
         )),
     ]);
     f.render_widget(logo, header[0]);
@@ -118,16 +110,16 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
             if active {
                 Style::default()
                     .fg(Color::Rgb(0x11, 0x18, 0x2a))
-                    .bg(ACCENT)
+                    .bg(t.accent)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(MUTED)
+                Style::default().fg(t.muted)
             },
         ));
     }
     spans.push(Span::styled(
         format!("   {counts}"),
-        Style::default().fg(MUTED),
+        Style::default().fg(t.muted),
     ));
 
     let top_row = Rect {
@@ -141,18 +133,18 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     let search = if app.search.is_empty() {
         Line::from(Span::styled(
             " 搜索: 按 / 或 s 筛选  ·  h/l 切栏  ·  a 新建脚本  ·  x 导出 env.sh",
-            Style::default().fg(MUTED).add_modifier(Modifier::DIM),
+            Style::default().fg(t.muted).add_modifier(Modifier::DIM),
         ))
     } else {
         Line::from(vec![
-            Span::styled(" 筛选 ", Style::default().fg(WARN)),
+            Span::styled(" 筛选 ", Style::default().fg(t.warn)),
             Span::styled(
                 app.search.clone(),
-                Style::default().fg(FG).add_modifier(Modifier::ITALIC),
+                Style::default().fg(t.fg).add_modifier(Modifier::ITALIC),
             ),
             Span::styled(
                 format!("  ({} 个，按 Esc 清空)", app.filtered.len()),
-                Style::default().fg(MUTED),
+                Style::default().fg(t.muted),
             ),
         ])
     };
@@ -167,13 +159,13 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     }
 }
 
-fn kind_color(kind: Kind) -> Color {
+fn kind_color(kind: Kind, t: Theme) -> Color {
     match kind {
-        Kind::Script => OK,
+        Kind::Script => t.ok,
         Kind::Symlink => Color::Rgb(0xbb, 0x9a, 0xf7),
         Kind::Binary => Color::Rgb(0x7d, 0xcf, 0xff),
         Kind::Directory => Color::Rgb(0x73, 0xda, 0xca),
-        Kind::Variable => WARN,
+        Kind::Variable => t.warn,
         Kind::Alias => Color::Rgb(0xf5, 0xa9, 0x7b),
     }
 }
@@ -209,9 +201,9 @@ fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or("")
 }
 
-fn draw_list(f: &mut Frame, app: &App, area: Rect) {
+fn draw_list(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     let focused = app.focus == Focus::List;
-    let block = panel("scripts", focused);
+    let block = panel("scripts", focused, t);
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -223,44 +215,44 @@ fn draw_list(f: &mut Frame, app: &App, area: Rect) {
             let meta = app.data.meta_for(e);
             let fav = if meta.favorite { "★" } else { " " };
             let mut line = vec![
-                Span::styled(fav, Style::default().fg(FAV)),
+                Span::styled(fav, Style::default().fg(t.fav)),
                 Span::raw(" "),
                 Span::styled(
                     format!("{} ", kind_icon(e.kind)),
-                    Style::default().fg(kind_color(e.kind)),
+                    Style::default().fg(kind_color(e.kind, t)),
                 ),
                 Span::styled(
                     e.name.clone(),
-                    Style::default().fg(FG).add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
                 ),
             ];
             if !meta.tags.is_empty() {
-                for t in meta.tags.iter().take(2) {
+                for tag in meta.tags.iter().take(2) {
                     line.push(Span::styled(
-                        format!(" #{t}"),
-                        Style::default().fg(ACCENT_DIM),
+                        format!(" #{tag}"),
+                        Style::default().fg(t.accent_dim),
                     ));
                 }
             }
             if !matches!(e.kind, Kind::Variable | Kind::Alias) {
                 line.push(Span::styled(
                     if e.in_path { " ✓PATH" } else { " ✗PATH" },
-                    Style::default().fg(if e.in_path { OK } else { ERR }),
+                    Style::default().fg(if e.in_path { t.ok } else { t.err }),
                 ));
             }
             // Health warning: the script exists but would fail when run.
             if let Some(warn) = e.health.warning() {
                 line.push(Span::styled(
                     format!("  ⚠ {warn}"),
-                    Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
                 ));
             }
             // Last run outcome, when there is one.
             if let Some(run) = &meta.last_run {
                 let (mark, color) = match run.exit_code {
-                    Some(0) => ("✓", OK),
-                    Some(_) => ("✗", ERR),
-                    None => ("▶", ACCENT_DIM),
+                    Some(0) => ("✓", t.ok),
+                    Some(_) => ("✗", t.err),
+                    None => ("▶", t.accent_dim),
                 };
                 line.push(Span::styled(
                     format!("  {mark}"),
@@ -276,7 +268,7 @@ fn draw_list(f: &mut Frame, app: &App, area: Rect) {
                 if !note.is_empty() {
                     line.push(Span::styled(
                         format!("  {note}"),
-                        Style::default().fg(MUTED),
+                        Style::default().fg(t.muted),
                     ));
                 }
             }
@@ -289,26 +281,26 @@ fn draw_list(f: &mut Frame, app: &App, area: Rect) {
         if !app.search.trim().is_empty() {
             empty.push(Line::from(Span::styled(
                 format!("没有匹配「{}」的条目", app.search.trim()),
-                Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
             )));
             empty.push(Line::raw(""));
             empty.push(Line::from(Span::styled(
                 "按 / 修改搜索 · 按 Esc 清空过滤",
-                Style::default().fg(MUTED),
+                Style::default().fg(t.muted),
             )));
             empty.push(Line::from(Span::styled(
                 "支持 @fav @warn @no-path 与 #tag 筛选",
-                Style::default().fg(MUTED).add_modifier(Modifier::DIM),
+                Style::default().fg(t.muted).add_modifier(Modifier::DIM),
             )));
         } else {
             empty.push(Line::from(Span::styled(
                 "当前分类下暂无条目",
-                Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+                Style::default().fg(t.muted).add_modifier(Modifier::BOLD),
             )));
             empty.push(Line::raw(""));
             empty.push(Line::from(Span::styled(
                 "按 a 新建脚本 · Tab 切换分类 · ? 查看帮助",
-                Style::default().fg(MUTED),
+                Style::default().fg(t.muted),
             )));
         }
         f.render_widget(
@@ -321,22 +313,22 @@ fn draw_list(f: &mut Frame, app: &App, area: Rect) {
     }
 
     let list = List::new(items)
-        .highlight_style(Style::default().bg(BG_SEL))
+        .highlight_style(Style::default().bg(t.bg_sel))
         .highlight_symbol("▐ ");
     let mut state = ListState::default().with_selected(Some(app.selected));
     f.render_stateful_widget(list, inner, &mut state);
 }
 
-fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
+fn draw_preview(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     let focused = app.focus == Focus::Preview;
-    let block = panel("preview", focused);
+    let block = panel("preview", focused, t);
     let inner = block.inner(area);
     f.render_widget(block, area);
 
     let Some(entry) = app.current() else {
         f.render_widget(
             Paragraph::new("没有匹配项")
-                .style(Style::default().fg(MUTED))
+                .style(Style::default().fg(t.muted))
                 .alignment(Alignment::Center),
             inner,
         );
@@ -348,23 +340,23 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
         Span::styled(
             entry.name.clone(),
             Style::default()
-                .fg(FG)
+                .fg(t.fg)
                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
         ),
         Span::raw(" "),
         Span::styled(
             format!("[{}]", entry.kind.label()),
-            Style::default().fg(kind_color(entry.kind)),
+            Style::default().fg(kind_color(entry.kind, t)),
         ),
     ]));
     lines.push(Line::raw(""));
 
-    let label = |s: &'static str| Span::styled(s, Style::default().fg(MUTED));
+    let label = |s: &'static str| Span::styled(s, Style::default().fg(t.muted));
 
     if matches!(entry.kind, Kind::Variable | Kind::Alias) {
         lines.push(Line::from(vec![
             label("值    "),
-            Span::styled(entry.path.display().to_string(), Style::default().fg(OK)),
+            Span::styled(entry.path.display().to_string(), Style::default().fg(t.ok)),
         ]));
         if let Some(origin) = &entry.origin {
             let loc = match entry.line_no {
@@ -380,17 +372,19 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
             lines.push(Line::raw(""));
             lines.push(Line::from(Span::styled(
                 "原始定义",
-                Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(t.accent_dim)
+                    .add_modifier(Modifier::BOLD),
             )));
             lines.push(Line::from(Span::styled(
                 format!("  {raw}"),
-                Style::default().fg(FG),
+                Style::default().fg(t.fg),
             )));
         }
     } else {
         lines.push(Line::from(vec![
             label("路径  "),
-            Span::styled(entry.path.display().to_string(), Style::default().fg(OK)),
+            Span::styled(entry.path.display().to_string(), Style::default().fg(t.ok)),
         ]));
         if let Some(origin) = &entry.origin {
             lines.push(Line::from(vec![
@@ -403,7 +397,7 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
         }
         lines.push(Line::from(vec![
             label("来源  "),
-            Span::styled(entry.source.label(), Style::default().fg(FG)),
+            Span::styled(entry.source.label(), Style::default().fg(t.fg)),
             Span::raw("   "),
             label("PATH  "),
             Span::styled(
@@ -412,20 +406,20 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
                 } else {
                     "✗ 未加入"
                 },
-                Style::default().fg(if entry.in_path { OK } else { ERR }),
+                Style::default().fg(if entry.in_path { t.ok } else { t.err }),
             ),
         ]));
         if let Some(dir) = &entry.path_dir {
             lines.push(Line::from(vec![
                 label("目录  "),
-                Span::styled(dir.display().to_string(), Style::default().fg(MUTED)),
+                Span::styled(dir.display().to_string(), Style::default().fg(t.muted)),
             ]));
         }
         lines.push(Line::from(vec![
             label("大小  "),
             Span::styled(
                 crate::model::human_size(entry.size),
-                Style::default().fg(FG),
+                Style::default().fg(t.fg),
             ),
             Span::raw("   "),
             label("权限  "),
@@ -435,7 +429,7 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
                 } else {
                     "不可执行"
                 },
-                Style::default().fg(if entry.executable { OK } else { WARN }),
+                Style::default().fg(if entry.executable { t.ok } else { t.warn }),
             ),
         ]));
     }
@@ -447,7 +441,7 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
                 label("修改  "),
                 Span::styled(
                     local.format("%Y-%m-%d %H:%M").to_string(),
-                    Style::default().fg(FG),
+                    Style::default().fg(t.fg),
                 ),
             ]));
         }
@@ -457,7 +451,9 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
             "内容预览（h/l 切到此栏后 j/k 滚动）",
-            Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(t.accent_dim)
+                .add_modifier(Modifier::BOLD),
         )));
         match app.preview_cache.as_ref().and_then(|c| c.lines.as_ref()) {
             Some(preview_lines) => {
@@ -467,20 +463,20 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
                             format!("{:>3} │ ", idx + 1),
                             Style::default().fg(Color::Rgb(0x45, 0x47, 0x5a)),
                         ),
-                        Span::styled(l.as_str(), Style::default().fg(MUTED)),
+                        Span::styled(l.as_str(), Style::default().fg(t.muted)),
                     ]));
                 }
                 if app.preview_cache.as_ref().is_some_and(|c| c.truncated) {
                     lines.push(Line::raw(""));
                     lines.push(Line::from(Span::styled(
                         "  ……（已截断，仅预览前 120 行，按 e 在编辑器查看完整内容）",
-                        Style::default().fg(WARN).add_modifier(Modifier::ITALIC),
+                        Style::default().fg(t.warn).add_modifier(Modifier::ITALIC),
                     )));
                 }
             }
             None => lines.push(Line::from(Span::styled(
                 "  (二进制文件，无法文本预览)",
-                Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+                Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
             ))),
         }
     }
@@ -493,9 +489,9 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn draw_details(f: &mut Frame, app: &App, area: Rect) {
+fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     let focused = app.focus == Focus::Detail;
-    let block = panel("meta", focused);
+    let block = panel("meta", focused, t);
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -516,14 +512,14 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
         let mut badge = vec![Span::styled(
             if a.managed { "托管" } else { "索引" },
             Style::default()
-                .fg(if a.managed { OK } else { MUTED })
+                .fg(if a.managed { t.ok } else { t.muted })
                 .add_modifier(Modifier::BOLD),
         )];
         if !a.category.is_empty() {
-            badge.push(Span::styled(" · 分类: ", Style::default().fg(MUTED)));
+            badge.push(Span::styled(" · 分类: ", Style::default().fg(t.muted)));
             badge.push(Span::styled(
                 a.category.clone(),
-                Style::default().fg(ACCENT),
+                Style::default().fg(t.accent),
             ));
         }
         lines.push(Line::from(badge));
@@ -532,45 +528,49 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
 
     lines.push(Line::from(Span::styled(
         "备注",
-        Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(t.accent_dim)
+            .add_modifier(Modifier::BOLD),
     )));
     if !meta.note.is_empty() {
         for l in textwrap(&meta.note, wrap_w) {
             lines.push(Line::from(Span::styled(
                 format!("  {l}"),
-                Style::default().fg(FG),
+                Style::default().fg(t.fg),
             )));
         }
     } else if let Some(auto) = &entry.auto_note {
         for l in textwrap(auto, wrap_w) {
             lines.push(Line::from(Span::styled(
                 format!("  {l}"),
-                Style::default().fg(MUTED),
+                Style::default().fg(t.muted),
             )));
         }
         lines.push(Line::from(Span::styled(
             "  (自动提取自脚本注释，按 n 编辑)",
             Style::default()
-                .fg(MUTED)
+                .fg(t.muted)
                 .add_modifier(Modifier::DIM | Modifier::ITALIC),
         )));
     } else {
         lines.push(Line::from(Span::styled(
             "  未添加 — 按 n 编辑",
-            Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+            Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
         )));
     }
     lines.push(Line::raw(""));
 
     lines.push(Line::from(Span::styled(
         "启动命令",
-        Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(t.accent_dim)
+            .add_modifier(Modifier::BOLD),
     )));
     let cmd = crate::launch::build_command(entry, &meta);
     for l in textwrap(&cmd, wrap_w) {
         lines.push(Line::from(Span::styled(
             format!("  {l}"),
-            Style::default().fg(OK),
+            Style::default().fg(t.ok),
         )));
     }
     lines.push(Line::raw(""));
@@ -579,31 +579,31 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
     if !entry.health.is_ok() {
         lines.push(Line::from(Span::styled(
             "健康检查",
-            Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
         )));
         if entry.health.not_executable {
             lines.push(Line::from(vec![
-                Span::styled("  ⚠ 缺少执行权限", Style::default().fg(WARN)),
-                Span::styled("   按 ", Style::default().fg(MUTED)),
+                Span::styled("  ⚠ 缺少执行权限", Style::default().fg(t.warn)),
+                Span::styled("   按 ", Style::default().fg(t.muted)),
                 Span::styled(
                     "X",
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                    Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(" 一键修复", Style::default().fg(MUTED)),
+                Span::styled(" 一键修复", Style::default().fg(t.muted)),
             ]));
         }
         if let Some(interp) = &entry.health.missing_interpreter {
             lines.push(Line::from(vec![
-                Span::styled("  ⚠ 解释器不在 PATH: ", Style::default().fg(WARN)),
-                Span::styled(interp.clone(), Style::default().fg(ERR)),
+                Span::styled("  ⚠ 解释器不在 PATH: ", Style::default().fg(t.warn)),
+                Span::styled(interp.clone(), Style::default().fg(t.err)),
             ]));
         }
         if !entry.health.missing_deps.is_empty() {
             lines.push(Line::from(vec![
-                Span::styled("  ⚠ 缺少依赖: ", Style::default().fg(WARN)),
+                Span::styled("  ⚠ 缺少依赖: ", Style::default().fg(t.warn)),
                 Span::styled(
                     entry.health.missing_deps.join(", "),
-                    Style::default().fg(ERR),
+                    Style::default().fg(t.err),
                 ),
             ]));
         }
@@ -614,7 +614,9 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
     if let Some(run) = &meta.last_run {
         lines.push(Line::from(Span::styled(
             "上次运行",
-            Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(t.accent_dim)
+                .add_modifier(Modifier::BOLD),
         )));
         let when = chrono::DateTime::from_timestamp(run.at, 0)
             .map(|dt| {
@@ -624,27 +626,27 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
             })
             .unwrap_or_else(|| "-".to_string());
         let (status, color) = match run.exit_code {
-            Some(0) => ("✓ 成功".to_string(), OK),
-            Some(code) => (format!("✗ 退出码 {code}"), ERR),
-            None => ("▶ tmux 运行中".to_string(), ACCENT_DIM),
+            Some(0) => ("✓ 成功".to_string(), t.ok),
+            Some(code) => (format!("✗ 退出码 {code}"), t.err),
+            None => ("▶ tmux 运行中".to_string(), t.accent_dim),
         };
         lines.push(Line::from(vec![
-            Span::styled(format!("  {when}  "), Style::default().fg(FG)),
+            Span::styled(format!("  {when}  "), Style::default().fg(t.fg)),
             Span::styled(status, Style::default().fg(color)),
             Span::styled(
                 format!("  {:.1}s", run.duration_ms as f64 / 1000.0),
-                Style::default().fg(MUTED),
+                Style::default().fg(t.muted),
             ),
         ]));
         if !run.args.trim().is_empty() {
             lines.push(Line::from(vec![
-                Span::styled("  参数  ", Style::default().fg(MUTED)),
-                Span::styled(run.args.clone(), Style::default().fg(WARN)),
+                Span::styled("  参数  ", Style::default().fg(t.muted)),
+                Span::styled(run.args.clone(), Style::default().fg(t.warn)),
             ]));
         }
         if !meta.param_history.is_empty() {
             lines.push(Line::from(vec![
-                Span::styled("  历史  ", Style::default().fg(MUTED)),
+                Span::styled("  历史  ", Style::default().fg(t.muted)),
                 Span::styled(
                     meta.param_history
                         .iter()
@@ -652,7 +654,7 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
                         .map(|a| truncate(a, 18))
                         .collect::<Vec<_>>()
                         .join("  ·  "),
-                    Style::default().fg(MUTED).add_modifier(Modifier::DIM),
+                    Style::default().fg(t.muted).add_modifier(Modifier::DIM),
                 ),
             ]));
         }
@@ -663,7 +665,9 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
     if !entry.health.deps.is_empty() {
         lines.push(Line::from(Span::styled(
             "依赖 (# deps:)",
-            Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(t.accent_dim)
+                .add_modifier(Modifier::BOLD),
         )));
         let spans: Vec<Span> = entry
             .health
@@ -672,7 +676,9 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
             .map(|(d, ok)| {
                 Span::styled(
                     format!(" {d}{} ", if *ok { "" } else { " ✗" }),
-                    Style::default().fg(if *ok { OK } else { ERR }).bg(BG_PANEL),
+                    Style::default()
+                        .fg(if *ok { t.ok } else { t.err })
+                        .bg(t.bg_panel),
                 )
             })
             .collect();
@@ -682,18 +688,25 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
 
     lines.push(Line::from(Span::styled(
         "标签",
-        Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(t.accent_dim)
+            .add_modifier(Modifier::BOLD),
     )));
     if meta.tags.is_empty() {
         lines.push(Line::from(Span::styled(
             "  未设置 — 按 t 添加",
-            Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+            Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
         )));
     } else {
         lines.push(Line::from(
             meta.tags
                 .iter()
-                .map(|t| Span::styled(format!(" #{t} "), Style::default().fg(ACCENT).bg(BG_PANEL)))
+                .map(|tag| {
+                    Span::styled(
+                        format!(" #{tag} "),
+                        Style::default().fg(t.accent).bg(t.bg_panel),
+                    )
+                })
                 .collect::<Vec<_>>(),
         ));
     }
@@ -701,39 +714,41 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
 
     lines.push(Line::from(Span::styled(
         "环境变量",
-        Style::default().fg(ACCENT_DIM).add_modifier(Modifier::BOLD),
+        Style::default()
+            .fg(t.accent_dim)
+            .add_modifier(Modifier::BOLD),
     )));
     if meta.env.is_empty() {
         lines.push(Line::from(Span::styled(
             "  无 — 按 E 添加",
-            Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+            Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
         )));
     } else {
         for (idx, e) in meta.env.iter().enumerate() {
             let is_sel = focused && idx == app.env_selected;
             let mark = if e.enabled { "●" } else { "○" };
             let prefix = if is_sel { "▸ " } else { "  " };
-            let color = if e.enabled { OK } else { MUTED };
+            let color = if e.enabled { t.ok } else { t.muted };
             let row_style = if is_sel {
-                Style::default().bg(BG_SEL)
+                Style::default().bg(t.bg_sel)
             } else {
                 Style::default()
             };
             lines.push(Line::from(vec![
-                Span::styled(prefix, row_style.fg(ACCENT)),
+                Span::styled(prefix, row_style.fg(t.accent)),
                 Span::styled(format!("{mark} "), row_style.fg(color)),
-                Span::styled(e.key.clone(), row_style.fg(WARN)),
-                Span::styled("=", row_style.fg(FG)),
+                Span::styled(e.key.clone(), row_style.fg(t.warn)),
+                Span::styled("=", row_style.fg(t.fg)),
                 Span::styled(
                     e.value.clone(),
-                    row_style.fg(if e.enabled { FG } else { MUTED }),
+                    row_style.fg(if e.enabled { t.fg } else { t.muted }),
                 ),
             ]));
         }
         if focused {
             lines.push(Line::from(Span::styled(
                 "  Space 开关 · e 改值 · d 删除 · E 新增",
-                Style::default().fg(MUTED).add_modifier(Modifier::DIM),
+                Style::default().fg(t.muted).add_modifier(Modifier::DIM),
             )));
         }
     }
@@ -744,10 +759,10 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
         Style::default().fg(Color::Rgb(0x3a, 0x3a, 0x55)),
     )));
     lines.push(Line::from(vec![
-        Span::styled("id  ", Style::default().fg(MUTED)),
+        Span::styled("id  ", Style::default().fg(t.muted)),
         Span::styled(
             truncate(&entry.id, (inner.width as usize).saturating_sub(4)),
-            Style::default().fg(MUTED).add_modifier(Modifier::DIM),
+            Style::default().fg(t.muted).add_modifier(Modifier::DIM),
         ),
     ]));
 
@@ -759,7 +774,7 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-fn draw_status(f: &mut Frame, app: &App, area: Rect) {
+fn draw_status(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     let keys = match &app.mode {
         Mode::Input(_) => "Enter 确认   Esc 取消   Ctrl+U 清空",
         Mode::Help => "任意键关闭帮助",
@@ -785,22 +800,22 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
             spans.push(Span::styled(
                 format!(" {} ", toast.text),
                 if toast.is_error {
-                    Style::default().fg(Color::Rgb(0x11, 0x18, 0x2a)).bg(ERR)
+                    Style::default().fg(Color::Rgb(0x11, 0x18, 0x2a)).bg(t.err)
                 } else {
-                    Style::default().fg(Color::Rgb(0x11, 0x18, 0x2a)).bg(OK)
+                    Style::default().fg(Color::Rgb(0x11, 0x18, 0x2a)).bg(t.ok)
                 },
             ));
             spans.push(Span::raw("  "));
         }
     }
-    spans.push(Span::styled(keys, Style::default().fg(MUTED)));
+    spans.push(Span::styled(keys, Style::default().fg(t.muted)));
     f.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::Rgb(0x18, 0x18, 0x25))),
         area,
     );
 }
 
-fn draw_input(f: &mut Frame, app: &App, input: &crate::app::Input) {
+fn draw_input(f: &mut Frame, app: &App, input: &crate::app::Input, t: Theme) {
     let area = f.area();
     let title = match input.kind {
         InputKind::Search => "搜索：名称模糊匹配，@no-path/@warn/@fav 过滤，#标签",
@@ -827,11 +842,11 @@ fn draw_input(f: &mut Frame, app: &App, input: &crate::app::Input) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Thick)
-        .border_style(Style::default().fg(ACCENT))
+        .border_style(Style::default().fg(t.accent))
         .style(Style::default().bg(Color::Rgb(0x1a, 0x1a, 0x28)))
         .title(Span::styled(
             format!(" {title} "),
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(popup);
     f.render_widget(block, popup);
@@ -839,18 +854,18 @@ fn draw_input(f: &mut Frame, app: &App, input: &crate::app::Input) {
     let mut lines: Vec<Line> = input
         .text
         .split('\n')
-        .map(|l| Line::from(Span::styled(l.to_string(), Style::default().fg(FG))))
+        .map(|l| Line::from(Span::styled(l.to_string(), Style::default().fg(t.fg))))
         .collect();
     lines.push(Line::raw(""));
     if input.kind == InputKind::NewScript {
         lines.push(Line::from(Span::styled(
             format!("→ 将创建于 {}/", app.script_dir.display()),
-            Style::default().fg(MUTED).add_modifier(Modifier::DIM),
+            Style::default().fg(t.muted).add_modifier(Modifier::DIM),
         )));
     } else if let Some(hint) = app.current().map(|e| format!("→ {}", e.name)) {
         lines.push(Line::from(Span::styled(
             hint,
-            Style::default().fg(MUTED).add_modifier(Modifier::DIM),
+            Style::default().fg(t.muted).add_modifier(Modifier::DIM),
         )));
     }
     f.render_widget(Paragraph::new(lines), inner);
@@ -872,17 +887,17 @@ fn char_byte_index(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-fn draw_help(f: &mut Frame, area: Rect) {
+fn draw_help(f: &mut Frame, area: Rect, t: Theme) {
     let popup = centered(area, 70, 33);
     f.render_widget(Clear, popup);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Thick)
-        .border_style(Style::default().fg(ACCENT))
+        .border_style(Style::default().fg(t.accent))
         .style(Style::default().bg(Color::Rgb(0x1a, 0x1a, 0x28)))
         .title(Span::styled(
             " 帮助 ",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(popup);
     f.render_widget(block, popup);
@@ -912,31 +927,32 @@ fn draw_help(f: &mut Frame, area: Rect) {
         ("r", "重新扫描"),
         ("y", "复制路径到剪贴板"),
         ("o", "在 $EDITOR 中打开（挂起并恢复 TUI）"),
+        ("M", "切换内置主题"),
         ("? / q", "帮助 / 退出"),
     ];
     let mut lines = Vec::new();
     lines.push(Line::raw(""));
     for (k, d) in rows {
         lines.push(Line::from(vec![
-            Span::styled(format!("  {k:<18}"), Style::default().fg(ACCENT)),
-            Span::styled(d, Style::default().fg(FG)),
+            Span::styled(format!("  {k:<18}"), Style::default().fg(t.accent)),
+            Span::styled(d, Style::default().fg(t.fg)),
         ]));
     }
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect) {
+fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme) {
     let h = (app.data.profiles.len() as u16 + 8).min(area.height.saturating_sub(2));
     let popup = centered(area, 66, h.max(10));
     f.render_widget(Clear, popup);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Thick)
-        .border_style(Style::default().fg(ACCENT))
+        .border_style(Style::default().fg(t.accent))
         .style(Style::default().bg(Color::Rgb(0x1a, 0x1a, 0x28)))
         .title(Span::styled(
             " 环境 profile ",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(popup);
     f.render_widget(block, popup);
@@ -946,7 +962,7 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect) {
     if app.data.profiles.is_empty() {
         lines.push(Line::from(Span::styled(
             "  还没有 profile — 按 a 新建一个（比如 dev / prod）",
-            Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+            Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
         )));
     }
     for (i, p) in app.data.profiles.iter().enumerate() {
@@ -954,30 +970,30 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect) {
         let marker = if active { "●" } else { "○" };
         let cursor = if i == selected { "▐ " } else { "  " };
         let mut spans = vec![
-            Span::styled(cursor, Style::default().fg(ACCENT)),
+            Span::styled(cursor, Style::default().fg(t.accent)),
             Span::styled(
                 format!("{marker} "),
-                Style::default().fg(if active { OK } else { MUTED }),
+                Style::default().fg(if active { t.ok } else { t.muted }),
             ),
             Span::styled(
                 p.name.clone(),
                 Style::default()
-                    .fg(if active { FG } else { MUTED })
+                    .fg(if active { t.fg } else { t.muted })
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!("  {} 个变量", p.vars.len()),
-                Style::default().fg(MUTED),
+                Style::default().fg(t.muted),
             ),
         ];
         if !p.description.is_empty() {
             spans.push(Span::styled(
                 format!("  {}", p.description),
-                Style::default().fg(ACCENT_DIM),
+                Style::default().fg(t.accent_dim),
             ));
         }
         let row_style = if i == selected {
-            Style::default().bg(BG_SEL)
+            Style::default().bg(t.bg_sel)
         } else {
             Style::default()
         };
@@ -987,45 +1003,45 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect) {
     if let Some(p) = app.data.active_profile() {
         lines.push(Line::from(Span::styled(
             format!("  当前激活: {}", p.name),
-            Style::default().fg(OK),
+            Style::default().fg(t.ok),
         )));
         for v in p.active_vars().take(5) {
             lines.push(Line::from(vec![
                 Span::styled("    ", Style::default()),
-                Span::styled(v.key.clone(), Style::default().fg(WARN)),
-                Span::styled("=", Style::default().fg(FG)),
+                Span::styled(v.key.clone(), Style::default().fg(t.warn)),
+                Span::styled("=", Style::default().fg(t.fg)),
                 Span::styled(
                     crate::core::secret::mask_if_secret(&v.value, v.secret, false).to_string(),
-                    Style::default().fg(if v.secret { MUTED } else { FG }),
+                    Style::default().fg(if v.secret { t.muted } else { t.fg }),
                 ),
             ]));
         }
     } else {
         lines.push(Line::from(Span::styled(
             "  当前没有激活的 profile",
-            Style::default().fg(MUTED),
+            Style::default().fg(t.muted),
         )));
     }
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled(
         "  j/k 选择   Enter 激活   a 新建   v 加变量   d 删除   n 停用   Esc 关闭",
-        Style::default().fg(MUTED),
+        Style::default().fg(t.muted),
     )));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect) {
+fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme) {
     let h = (app.data.trash.len() as u16 + 8).min(area.height.saturating_sub(2));
     let popup = centered(area, 72, h.max(10));
     f.render_widget(Clear, popup);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Thick)
-        .border_style(Style::default().fg(WARN))
+        .border_style(Style::default().fg(t.warn))
         .style(Style::default().bg(Color::Rgb(0x1a, 0x1a, 0x28)))
         .title(Span::styled(
             " 回收站 ",
-            Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(popup);
     f.render_widget(block, popup);
@@ -1035,7 +1051,7 @@ fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect) {
     if app.data.trash.is_empty() {
         lines.push(Line::from(Span::styled(
             "  空的 — 按 D 把选中的脚本移到这里，而不是直接删除",
-            Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+            Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
         )));
     }
     for (i, item) in app.data.trash.iter().enumerate() {
@@ -1048,19 +1064,19 @@ fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect) {
             .unwrap_or_else(|| "-".into());
         let cursor = if i == selected { "▐ " } else { "  " };
         let row = Line::from(vec![
-            Span::styled(cursor, Style::default().fg(WARN)),
+            Span::styled(cursor, Style::default().fg(t.warn)),
             Span::styled(
                 format!("{:<20}", truncate(&item.display_name(), 20)),
-                Style::default().fg(FG),
+                Style::default().fg(t.fg),
             ),
-            Span::styled(format!("  {when}"), Style::default().fg(MUTED)),
+            Span::styled(format!("  {when}"), Style::default().fg(t.muted)),
             Span::styled(
                 format!("  {}", crate::model::human_size(item.size)),
-                Style::default().fg(MUTED),
+                Style::default().fg(t.muted),
             ),
         ]);
         lines.push(if i == selected {
-            row.style(Style::default().bg(BG_SEL))
+            row.style(Style::default().bg(t.bg_sel))
         } else {
             row
         });
@@ -1069,28 +1085,28 @@ fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect) {
                 "      ← {}",
                 truncate(&item.original.display().to_string(), 52)
             ),
-            Style::default().fg(MUTED).add_modifier(Modifier::DIM),
+            Style::default().fg(t.muted).add_modifier(Modifier::DIM),
         )));
     }
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled(
         "  Enter 恢复   d 永久删除（不可撤销）   Esc 关闭",
-        Style::default().fg(MUTED),
+        Style::default().fg(t.muted),
     )));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_confirm(f: &mut Frame, message: &str, area: Rect) {
+fn draw_confirm(f: &mut Frame, message: &str, area: Rect, t: Theme) {
     let popup = centered(area, 60, 7);
     f.render_widget(Clear, popup);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Double)
-        .border_style(Style::default().fg(WARN))
+        .border_style(Style::default().fg(t.warn))
         .style(Style::default().bg(Color::Rgb(0x1a, 0x1a, 0x28)))
         .title(Span::styled(
             " 确认 ",
-            Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+            Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(popup);
     f.render_widget(block, popup);
@@ -1099,12 +1115,12 @@ fn draw_confirm(f: &mut Frame, message: &str, area: Rect) {
             Line::raw(""),
             Line::from(Span::styled(
                 format!("  {message}"),
-                Style::default().fg(FG),
+                Style::default().fg(t.fg),
             )),
             Line::raw(""),
             Line::from(Span::styled(
                 "            [y] 确认        [n / Esc] 取消",
-                Style::default().fg(MUTED),
+                Style::default().fg(t.muted),
             )),
         ])
         .wrap(Wrap { trim: false }),
@@ -1220,11 +1236,14 @@ mod tests {
             }),
         ];
 
-        for (w, h) in [(20, 8), (40, 12), (100, 30)] {
-            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-            for mode in &modes {
-                app.mode = mode.clone();
-                term.draw(|f| draw(f, &app)).unwrap();
+        for theme in crate::theme::ALL {
+            app.data.theme = theme.id.to_string();
+            for (w, h) in [(20, 8), (40, 12), (100, 30)] {
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                for mode in &modes {
+                    app.mode = mode.clone();
+                    term.draw(|f| draw(f, &app)).unwrap();
+                }
             }
         }
 

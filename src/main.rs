@@ -14,6 +14,7 @@ mod plugins;
 mod rcfile;
 mod safety;
 mod storage;
+mod theme;
 mod ui;
 
 use anyhow::Context;

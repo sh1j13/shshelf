@@ -409,6 +409,14 @@ fn profile_diff_init_doctor_fish_secret_and_plugin_work_end_to_end() {
     let sec = h.ok(&h.workdir_a, &["secret", "status"]);
     assert!(sec.contains("系统密钥环后端"));
 
+    // Built-in themes
+    let tlist = h.ok(&h.workdir_a, &["theme", "list"]);
+    assert!(tlist.contains("tokyo-night"));
+    assert!(tlist.contains("catppuccin-mocha"));
+    h.ok(&h.workdir_a, &["theme", "set", "nord"]);
+    let tlist2 = h.ok(&h.workdir_a, &["theme", "list"]);
+    assert!(tlist2.contains("● nord"));
+
     // Workspace plugin discovery & execution
     #[cfg(unix)]
     {

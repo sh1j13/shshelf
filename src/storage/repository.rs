@@ -52,6 +52,9 @@ pub struct WorkspaceData {
     pub profiles: Vec<Profile>,
     #[serde(default)]
     pub active_profile: Option<String>,
+    /// Selected built-in TUI theme id (empty means default `tokyo-night`).
+    #[serde(default)]
+    pub theme: String,
     #[serde(default)]
     pub trash: Vec<TrashItem>,
     /// Metadata imported from a v1 store, keyed by its original entry id.

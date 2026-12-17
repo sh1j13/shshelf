@@ -653,6 +653,21 @@ impl App {
         });
     }
 
+    /// Resolve the active TUI color theme (`$SHSHELF_THEME` → workspace → default).
+    pub fn theme(&self) -> crate::theme::Theme {
+        crate::theme::Theme::resolve(&self.data.theme)
+    }
+
+    /// Cycle to the next built-in theme and persist it to the workspace.
+    pub fn next_theme(&mut self) {
+        let current =
+            crate::theme::Theme::by_name(&self.data.theme).unwrap_or(crate::theme::TOKYO_NIGHT);
+        let next = crate::theme::Theme::next(current.id);
+        self.data.theme = next.id.to_string();
+        self.save();
+        self.notify(format!("已切换主题: {} ({})", next.label, next.id), false);
+    }
+
     pub fn save(&mut self) {
         if let Err(e) = JsonRepository::new().save(&self.workspace, &self.data) {
             self.notify(format!("保存失败: {e}"), true);
