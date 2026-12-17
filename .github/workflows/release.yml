@@ -66,6 +66,19 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 
+      - name: Verify tag matches Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG_NAME="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          TAG_VER="${TAG_NAME#v}"
+          CARGO_VER=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "Tag version: $TAG_VER | Cargo.toml version: $CARGO_VER"
+          if [ "$TAG_VER" != "$CARGO_VER" ]; then
+            echo "::error::Tag version ($TAG_VER) does not match Cargo.toml ($CARGO_VER)"
+            exit 1
+          fi
+
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }}
 
@@ -75,6 +88,19 @@ jobs:
           strip "$BIN" || true
           ls -lh "$BIN"
 
+      - name: Smoke test native binary
+        if: matrix.target == 'x86_64-unknown-linux-musl' || matrix.target == 'x86_64-apple-darwin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${{ env.BINARY }}"
+          TMP_WS="$(mktemp -d)"
+          trap 'rm -rf "$TMP_WS"' EXIT
+          "$BIN" --version
+          "$BIN" --help >/dev/null
+          SHSHELF_WORKSPACE="$TMP_WS" "$BIN" workspace init
+          SHSHELF_WORKSPACE="$TMP_WS" "$BIN" doctor
+
       - name: Package
         shell: bash
         run: |
@@ -82,8 +108,8 @@ jobs:
           NAME="${BINARY}-${{ matrix.target }}"
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/${BINARY}" "dist/${BINARY}"
-          cp README.md LICENSE CHANGELOG.md dist/ 2>/dev/null || true
-          tar -czf "dist/${NAME}.tar.gz" -C dist "${BINARY}" README.md LICENSE CHANGELOG.md
+          cp README.md GUIDE.md SECURITY.md LICENSE CHANGELOG.md dist/ 2>/dev/null || true
+          tar -czf "dist/${NAME}.tar.gz" -C dist "${BINARY}" README.md GUIDE.md SECURITY.md LICENSE CHANGELOG.md
           cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256" 2>/dev/null \
             || shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
           echo "ASSET=dist/${NAME}.tar.gz" >> "$GITHUB_ENV"
@@ -115,14 +141,51 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Resolve tag
+      - name: Resolve tag & release notes
         id: tag
+        shell: bash
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+            TAG="${{ inputs.tag }}"
           else
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            TAG="${GITHUB_REF_NAME}"
           fi
+          VER="${TAG#v}"
+          echo "name=$TAG" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == *"-rc."* || "$TAG" == *"-alpha"* || "$TAG" == *"-beta"* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          NOTES_FILE="dist/release-notes.md"
+          {
+            echo "## shshelf ${TAG}"
+            echo ""
+            awk -v ver="$VER" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md
+            echo ""
+            echo "---"
+            echo ""
+            echo "### 安装与校验 / Install & Verify"
+            echo ""
+            echo '```bash'
+            echo 'sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS: shasum -a 256 -c'
+            echo 'tar -xzf shshelf-<target>.tar.gz'
+            echo 'install -m 755 shshelf ~/.local/bin/'
+            echo '```'
+            echo ""
+            echo "| Platform | Target triple |"
+            echo "|---|---|"
+            echo '| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` |'
+            echo '| Linux aarch64 (static musl) | `aarch64-unknown-linux-musl` |'
+            echo '| macOS Intel | `x86_64-apple-darwin` |'
+            echo '| macOS Apple Silicon | `aarch64-apple-darwin` |'
+          } > "$NOTES_FILE"
 
       - name: Create release
         uses: softprops/action-gh-release@v2
@@ -130,132 +193,10 @@ jobs:
           tag_name: ${{ steps.tag.outputs.name }}
           name: ${{ steps.tag.outputs.name }}
           draft: false
-          prerelease: false
+          prerelease: ${{ steps.tag.outputs.prerelease }}
           generate_release_notes: false
+          body_path: dist/release-notes.md
           files: |
             dist/*.tar.gz
             dist/*.sha256
-          body: |
-            <div align="center">
-
-            # shshelf
-
-            **终端里的脚本与环境变量管理器**
-
-            </div>
-
-            ---
-
-            ## 中文
-
-            `shshelf` 把散落在各处的脚本、`$PATH` 命令、环境变量和 alias 收进一个
-            Yazi 风格的三栏终端界面里。带备注、标签、健康检查、运行历史和可切换的环境
-            Profile —— 并且**不会改动项目目录之外的任何文件**。
-
-            ### 安装
-
-            下载对应平台的压缩包，校验后放进 `PATH`：
-
-            ```bash
-            sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS 用 shasum -a 256 -c
-            tar -xzf shshelf-<target>.tar.gz
-            install -m 755 shshelf ~/.local/bin/
-            ```
-
-            | 平台 | 目标三元组 |
-            |---|---|
-            | Linux x86_64（静态） | `x86_64-unknown-linux-musl` |
-            | Linux aarch64（静态） | `aarch64-unknown-linux-musl` |
-            | macOS Intel | `x86_64-apple-darwin` |
-            | macOS Apple Silicon | `aarch64-apple-darwin` |
-
-            Linux 版本是静态链接的，不依赖 glibc 版本。macOS 版本未签名，首次运行若被
-            Gatekeeper 拦截，执行 `xattr -d com.apple.quarantine ./shshelf`。
-
-            ### 本次更新
-
-            - **统一资产模型**：脚本、命令、环境变量、alias、Compose 项目共用一套结构，
-              为后续新增资产类型打底。
-            - **全局工作空间**：状态不再跟着当前目录走，默认存放在项目同级的
-              `shshelf-workspace/`，可用 `SHSHELF_WORKSPACE` 覆盖。
-            - **原子写入**：状态文件改为临时文件 + `fsync` + `rename`，写入途中崩溃不会
-              留下残缺的 JSON。
-            - **旧数据自动迁移**：首次启动会发现旧的 `.shshelf/store.json`，先备份到
-              `backups/` 再导入；备注、标签、运行历史全部保留。
-            - **更严的写入边界**：`Guard` 支持多个允许写入的根目录，回收站的移动、复制、
-              删除也都纳入检查。
-
-            ### 常用快捷键
-
-            | 键 | 作用 |
-            |---|---|
-            | `j` / `k` · `h` / `l` | 移动 · 在三栏间切换焦点 |
-            | `Enter` / `Shift+Enter` | 在 tmux 窗口运行 / 前台运行 |
-            | `R` | 带参数运行（历史参数可复用） |
-            | `/` | 搜索：`dbd` 模糊匹配、`@warn` 过滤、`#backup` 标签 |
-            | `X` | 修复执行权限 |
-            | `n` / `t` / `f` | 备注 / 标签 / 收藏 |
-            | `P` / `T` | 环境 Profile 面板 / 回收站 |
-            | `?` | 帮助 |
-
-            ---
-
-            ## English
-
-            `shshelf` is a terminal manager for the shell scripts, `$PATH` commands,
-            environment variables and aliases you have accumulated. It gives them a
-            Yazi-style three-pane TUI with notes, tags, health checks, run history
-            and switchable environment profiles — and it **never writes a file
-            outside the project directory**.
-
-            ### Install
-
-            Download the archive for your platform, verify the checksum, and put the
-            binary on your `PATH`:
-
-            ```bash
-            sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS: shasum -a 256 -c
-            tar -xzf shshelf-<target>.tar.gz
-            install -m 755 shshelf ~/.local/bin/
-            ```
-
-            | Platform | Target triple |
-            |---|---|
-            | Linux x86_64 (static) | `x86_64-unknown-linux-musl` |
-            | Linux aarch64 (static) | `aarch64-unknown-linux-musl` |
-            | macOS Intel | `x86_64-apple-darwin` |
-            | macOS Apple Silicon | `aarch64-apple-darwin` |
-
-            The Linux binaries are statically linked and run on any glibc version.
-            The macOS binaries are not code-signed; if Gatekeeper complains on first
-            run, use `xattr -d com.apple.quarantine ./shshelf`.
-
-            ### What's new
-
-            - **Unified asset model** — scripts, commands, environment variables,
-              aliases and Compose projects share one structure, so new asset types
-              do not touch every manager.
-            - **Global workspace** — state no longer follows the current directory.
-              It lives in `shshelf-workspace/` next to the project by default;
-              override with `SHSHELF_WORKSPACE`.
-            - **Atomic writes** — state files are written to a temp file, `fsync`ed
-              and renamed, so a crash mid-write cannot leave truncated JSON.
-            - **Automatic migration** — the old `.shshelf/store.json` is found on
-              first start, backed up under `backups/`, then imported with notes,
-              tags and run history intact.
-            - **Stricter write boundary** — `Guard` now permits multiple roots, and
-              trash move/copy/delete go through it too.
-
-            ### Keys
-
-            | Key | Action |
-            |---|---|
-            | `j` / `k` · `h` / `l` | Move · switch focus between panes |
-            | `Enter` / `Shift+Enter` | Run in a tmux window / in the foreground |
-            | `R` | Run with arguments (reuses history) |
-            | `/` | Search: `dbd` fuzzy, `@warn` filter, `#backup` tag |
-            | `X` | Fix the execute bit |
-            | `n` / `t` / `f` | Note / tags / favorite |
-            | `P` / `T` | Profiles panel / Trash |
-            | `?` | Help |
 
