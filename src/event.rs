@@ -10,7 +10,7 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 
 use crate::app::{App, ConfirmAction, Focus, Input, InputKind, Mode};
 use crate::model::LaunchMode;
-use crate::{launch, ui};
+use crate::{launch, ops, ui};
 
 type Tui = Terminal<CrosstermBackend<Stdout>>;
 
@@ -109,7 +109,7 @@ fn handle_key(terminal: &mut Tui, app: &mut App, key: KeyEvent) -> anyhow::Resul
                             let sel = app
                                 .pending_profile
                                 .as_ref()
-                                .and_then(|n| app.store.profiles.iter().position(|p| &p.name == n))
+                                .and_then(|n| app.data.profiles.iter().position(|p| &p.name == n))
                                 .unwrap_or(0);
                             app.mode = Mode::Profiles { selected: sel };
                         }
@@ -208,7 +208,7 @@ fn handle_key(terminal: &mut Tui, app: &mut App, key: KeyEvent) -> anyhow::Resul
 }
 
 fn handle_profiles(app: &mut App, key: KeyEvent, selected: usize) {
-    let count = app.store.profiles.len();
+    let count = app.data.profiles.len();
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::Normal,
         KeyCode::Char('j') | KeyCode::Down => {
@@ -221,7 +221,7 @@ fn handle_profiles(app: &mut App, key: KeyEvent, selected: usize) {
             };
         }
         KeyCode::Enter => {
-            if let Some(p) = app.store.profiles.get(selected) {
+            if let Some(p) = app.data.profiles.get(selected) {
                 let name = p.name.clone();
                 app.switch_profile(&name);
             }
@@ -239,7 +239,7 @@ fn handle_profiles(app: &mut App, key: KeyEvent, selected: usize) {
             });
         }
         KeyCode::Char('d') => {
-            if let Some(p) = app.store.profiles.get(selected) {
+            if let Some(p) = app.data.profiles.get(selected) {
                 let name = p.name.clone();
                 app.mode = Mode::Confirm {
                     message: format!("删除 profile '{name}'？（不影响已导出的 env.sh）"),
@@ -248,7 +248,7 @@ fn handle_profiles(app: &mut App, key: KeyEvent, selected: usize) {
             }
         }
         KeyCode::Char('v') => {
-            if let Some(p) = app.store.profiles.get(selected) {
+            if let Some(p) = app.data.profiles.get(selected) {
                 app.pending_profile = Some(p.name.clone());
                 app.mode = Mode::Input(Input {
                     kind: InputKind::ProfileVarKey,
@@ -264,7 +264,7 @@ fn handle_profiles(app: &mut App, key: KeyEvent, selected: usize) {
 }
 
 fn handle_trash(app: &mut App, key: KeyEvent, selected: usize) {
-    let count = app.store.trash.len();
+    let count = app.data.trash.len();
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => app.mode = Mode::Normal,
         KeyCode::Char('j') | KeyCode::Down => {
@@ -277,9 +277,9 @@ fn handle_trash(app: &mut App, key: KeyEvent, selected: usize) {
             };
         }
         KeyCode::Enter | KeyCode::Char('r') => {
-            if let Some(item) = app.store.trash.get(selected) {
+            if let Some(item) = app.data.trash.get(selected) {
                 let id = item.id.clone();
-                match app.store.restore_trashed(&app.paths, &id) {
+                match ops::restore_trashed(&mut app.data, &app.workspace, &id) {
                     Ok(path) => {
                         app.save();
                         let _ = app.reload();
@@ -291,7 +291,7 @@ fn handle_trash(app: &mut App, key: KeyEvent, selected: usize) {
             }
         }
         KeyCode::Char('d') => {
-            if let Some(item) = app.store.trash.get(selected) {
+            if let Some(item) = app.data.trash.get(selected) {
                 let id = item.id.clone();
                 let name = item.display_name();
                 app.mode = Mode::Confirm {
@@ -409,8 +409,8 @@ fn run_current_with_args(
     let Some(entry) = app.current().cloned() else {
         return Ok(());
     };
-    let meta = app.store.meta(&entry.id);
-    let profile_vars = app.store.active_profile_vars();
+    let meta = app.data.meta_for(&entry);
+    let profile_vars = app.data.active_profile_vars();
     let command = launch::build_command_with_args(&entry, &meta, args, &profile_vars);
 
     match mode {
@@ -424,8 +424,8 @@ fn run_current_with_args(
                 Ok(msg) => {
                     // A detached tmux run has no exit code we can observe, so
                     // record it as in-flight rather than claiming success.
-                    app.store.record_run(
-                        &entry.id,
+                    app.data.record_run(
+                        &entry,
                         crate::model::RunRecord {
                             at: now_unix(),
                             duration_ms: started.elapsed().as_millis() as u64,
@@ -443,8 +443,8 @@ fn run_current_with_args(
             let cwd = app.cwd.clone();
             match launch::run_foreground(terminal, &command, cwd.as_deref()) {
                 Ok(outcome) => {
-                    app.store.record_run(
-                        &entry.id,
+                    app.data.record_run(
+                        &entry,
                         crate::model::RunRecord {
                             at: now_unix(),
                             duration_ms: outcome.duration_ms,
@@ -483,11 +483,11 @@ fn now_unix() -> i64 {
 fn perform_confirm(terminal: &mut Tui, app: &mut App, action: ConfirmAction) -> anyhow::Result<()> {
     match action {
         ConfirmAction::DeleteEnv { index } => {
-            if let Some(id) = app.current_id() {
-                let mut meta = app.store.meta(&id);
+            if let Some(entry) = app.current().cloned() {
+                let mut meta = app.data.meta_for(&entry);
                 if index < meta.env.len() {
                     let removed = meta.env.remove(index);
-                    app.store.set_env(&id, meta.env);
+                    app.data.set_env(&entry, meta.env);
                     app.save();
                     app.clamp_env_selected();
                     app.notify(format!("已删除环境变量 {}", removed.key), false);
@@ -572,8 +572,10 @@ fn start_run_args(app: &mut App) {
 
 /// Cycle through the args history with Up/Down while editing.
 fn cycle_run_history(app: &mut App, input: &mut Input, up: bool) {
-    let Some(id) = app.current_id() else { return };
-    let history = app.store.param_history(&id);
+    let Some(entry) = app.current().cloned() else {
+        return;
+    };
+    let history = app.data.param_history(&entry);
     if history.is_empty() {
         return;
     }
@@ -606,7 +608,7 @@ fn start_edit_env(app: &mut App) {
 }
 
 fn commit_env(app: &mut App, input: Input) {
-    let Some(id) = app.current_id() else {
+    let Some(entry) = app.current().cloned() else {
         app.mode = Mode::Normal;
         return;
     };
@@ -635,12 +637,12 @@ fn commit_env(app: &mut App, input: Input) {
             });
         }
         InputKind::EnvValue => {
-            let mut meta = app.store.meta(&id);
+            let mut meta = app.data.meta_for(&entry);
             if let Some(idx) = input.env_index {
                 if let Some(var) = meta.env.get_mut(idx) {
                     var.value = input.text.trim().to_string();
                     let key_name = var.key.clone();
-                    app.store.set_env(&id, meta.env);
+                    app.data.set_env(&entry, meta.env);
                     app.save();
                     app.notify(format!("已更新环境变量 {key_name}"), false);
                 }
@@ -653,7 +655,7 @@ fn commit_env(app: &mut App, input: Input) {
                         enabled: true,
                     });
                     let new_idx = meta.env.len() - 1;
-                    app.store.set_env(&id, meta.env);
+                    app.data.set_env(&entry, meta.env);
                     app.save();
                     app.env_selected = new_idx;
                     app.notify(format!("已添加环境变量 {key_name}"), false);
@@ -668,8 +670,10 @@ fn commit_env(app: &mut App, input: Input) {
 }
 
 fn delete_env(app: &mut App) {
-    let Some(id) = app.current_id() else { return };
-    let meta = app.store.meta(&id);
+    let Some(entry) = app.current().cloned() else {
+        return;
+    };
+    let meta = app.data.meta_for(&entry);
     if meta.env.is_empty() {
         app.notify("没有可删除的环境变量", true);
         return;
@@ -687,10 +691,7 @@ fn delete_env(app: &mut App) {
 }
 
 fn export_env_sh(app: &mut App) {
-    match app
-        .store
-        .export_env_sh(&app.paths, &app.script_dir, &app.entries)
-    {
+    match ops::export_env_sh(&app.data, &app.workspace, &app.script_dir, &app.entries) {
         Ok(path) => app.notify(format!("已生成 {}（可手动 source）", path.display()), false),
         Err(e) => app.notify(format!("导出失败: {e}"), true),
     }
@@ -734,7 +735,7 @@ fn open_editor(terminal: &mut Tui, app: &mut App) -> anyhow::Result<()> {
         return Ok(());
     };
     let target = entry.origin.clone().unwrap_or_else(|| entry.path.clone());
-    if !app.paths.guard.allows(&target) {
+    if !app.workspace.guard().allows(&target) {
         app.mode = Mode::Confirm {
             message: format!("在 $EDITOR 打开项目外文件 {}？", target.display()),
             action: ConfirmAction::OpenExternal(target),

@@ -7,10 +7,10 @@ mod core;
 mod event;
 mod launch;
 mod model;
+mod ops;
 mod rcfile;
 mod safety;
 mod storage;
-mod store;
 mod ui;
 
 use anyhow::Context;
@@ -114,9 +114,9 @@ fn main() -> anyhow::Result<()> {
     if export_env {
         let app = app::App::new(script_dir, cwd)?;
         if let Some(name) = &profile {
-            if app.store.profile(name).is_none() {
+            if app.data.profile(name).is_none() {
                 eprintln!("没有名为 '{name}' 的 profile。可用的:");
-                for p in &app.store.profiles {
+                for p in &app.data.profiles {
                     eprintln!("  {}", p.name);
                 }
                 std::process::exit(1);
@@ -124,15 +124,15 @@ fn main() -> anyhow::Result<()> {
         }
         let out = if let Some(name) = &profile {
             // --profile exports that profile without changing the saved state.
-            app.store.export_env_sh_with_profile(
-                &app.paths,
+            ops::export_env_sh_with_profile(
+                &app.data,
+                &app.workspace,
                 &app.script_dir,
                 &app.entries,
                 Some(name),
             )?
         } else {
-            app.store
-                .export_env_sh(&app.paths, &app.script_dir, &app.entries)?
+            ops::export_env_sh(&app.data, &app.workspace, &app.script_dir, &app.entries)?
         };
         println!("已生成: {}", out.display());
         if let Some(name) = &profile {

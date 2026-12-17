@@ -32,6 +32,15 @@ pub fn detect_legacy_store() -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
+/// Return the path to the workspace-local legacy store written by v0.2.0
+/// (`store/store.json`), if it exists. This is the live data for anyone who
+/// already ran v0.2.0, and it must be imported before falling back to the older
+/// pre-workspace `.shshelf/store.json`.
+pub fn detect_workspace_store(workspace: &Workspace) -> Option<PathBuf> {
+    let p = workspace.store_dir().join("store.json");
+    p.is_file().then_some(p)
+}
+
 /// The v1 on-disk format, kept only so it can be read.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct LegacyStore {
@@ -330,5 +339,34 @@ mod import_tests {
         );
         assert_eq!(loaded.active_profile.as_deref(), Some("dev"));
         assert_eq!(loaded.trash.len(), 1);
+    }
+
+    /// v0.2.0 wrote its live data to the workspace-local `store/store.json`.
+    /// A first load of the repository must import that before falling back to
+    /// the older pre-workspace `.shshelf/store.json`.
+    #[test]
+    fn workspace_store_json_is_imported() {
+        let root = std::env::temp_dir().join("shshelf-ws-store-import");
+        let _ = std::fs::remove_dir_all(&root);
+        let ws = crate::storage::Workspace::at(&root);
+        ws.init().unwrap();
+        let _ws = TempWorkspace(ws.clone());
+
+        let store_path = ws.store_dir().join("store.json");
+        std::fs::write(&store_path, super::tests::legacy_json()).unwrap();
+
+        let repo = JsonRepository::new();
+        let data = repo.load(&ws).unwrap();
+
+        assert_eq!(data.schema_version, SCHEMA_VERSION);
+        assert_eq!(data.legacy_meta.len(), 2);
+        assert_eq!(data.active_profile.as_deref(), Some("dev"));
+        assert_eq!(data.trash.len(), 1);
+        assert!(ws.assets_file().exists(), "assets.json is written");
+        // The legacy store file is left untouched.
+        assert_eq!(
+            std::fs::read_to_string(&store_path).unwrap(),
+            super::tests::legacy_json()
+        );
     }
 }

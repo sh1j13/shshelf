@@ -220,7 +220,7 @@ fn draw_list(f: &mut Frame, app: &App, area: Rect) {
         .iter()
         .filter_map(|i| app.entries.get(*i))
         .map(|e| {
-            let meta = app.store.meta(&e.id);
+            let meta = app.data.meta_for(e);
             let fav = if meta.favorite { "★" } else { " " };
             let mut line = vec![
                 Span::styled(fav, Style::default().fg(FAV)),
@@ -465,7 +465,7 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect) {
     let Some(entry) = app.current() else {
         return;
     };
-    let meta: Meta = app.store.meta(&entry.id);
+    let meta: Meta = app.data.meta_for(entry);
     let mut lines: Vec<Line> = Vec::new();
     let wrap_w = (inner.width as usize).saturating_sub(2);
 
@@ -865,7 +865,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
 }
 
 fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect) {
-    let h = (app.store.profiles.len() as u16 + 8).min(area.height.saturating_sub(2));
+    let h = (app.data.profiles.len() as u16 + 8).min(area.height.saturating_sub(2));
     let popup = centered(area, 66, h.max(10));
     f.render_widget(Clear, popup);
     let block = Block::default()
@@ -882,14 +882,14 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect) {
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::raw(""));
-    if app.store.profiles.is_empty() {
+    if app.data.profiles.is_empty() {
         lines.push(Line::from(Span::styled(
             "  还没有 profile — 按 a 新建一个（比如 dev / prod）",
             Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
         )));
     }
-    for (i, p) in app.store.profiles.iter().enumerate() {
-        let active = app.store.active_profile.as_deref() == Some(p.name.as_str());
+    for (i, p) in app.data.profiles.iter().enumerate() {
+        let active = app.data.active_profile.as_deref() == Some(p.name.as_str());
         let marker = if active { "●" } else { "○" };
         let cursor = if i == selected { "▐ " } else { "  " };
         let mut spans = vec![
@@ -923,7 +923,7 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect) {
         lines.push(Line::from(spans).style(row_style));
     }
     lines.push(Line::raw(""));
-    if let Some(p) = app.store.active_profile() {
+    if let Some(p) = app.data.active_profile() {
         lines.push(Line::from(Span::styled(
             format!("  当前激活: {}", p.name),
             Style::default().fg(OK),
@@ -951,7 +951,7 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect) {
 }
 
 fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect) {
-    let h = (app.store.trash.len() as u16 + 8).min(area.height.saturating_sub(2));
+    let h = (app.data.trash.len() as u16 + 8).min(area.height.saturating_sub(2));
     let popup = centered(area, 72, h.max(10));
     f.render_widget(Clear, popup);
     let block = Block::default()
@@ -968,13 +968,13 @@ fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect) {
 
     let mut lines: Vec<Line> = Vec::new();
     lines.push(Line::raw(""));
-    if app.store.trash.is_empty() {
+    if app.data.trash.is_empty() {
         lines.push(Line::from(Span::styled(
             "  空的 — 按 D 把选中的脚本移到这里，而不是直接删除",
             Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
         )));
     }
-    for (i, item) in app.store.trash.iter().enumerate() {
+    for (i, item) in app.data.trash.iter().enumerate() {
         let when = chrono::DateTime::from_timestamp(item.at, 0)
             .map(|dt| {
                 dt.with_timezone(&chrono::Local)

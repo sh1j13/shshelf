@@ -4,6 +4,17 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **存储架构迁移**（Sprint 04）：`App` 只通过 `JsonRepository` 读写
+  `store/assets.json`，备注/标签/收藏/命令/变量/运行记录全部按 `AssetId` 存取，
+  旧 ID 经 `legacy_ids` / `legacy_meta` 桥接，迁移不丢数据。
+- v0.2.0 工作空间内的 `store/store.json` 会在首次启动时自动导入（先备份）。
+- 删除旧的 `store::Store`；`env.sh` 导出与回收站操作移入 `ops` 模块，
+  仍全部经 `Guard` 写入，环境变量名校验保留。
+
 ## [0.2.0] - 2026-12-15
 
 基础架构版本：统一资产模型、全局工作空间、原子持久化与旧数据迁移。

@@ -89,6 +89,42 @@ pub fn asset_from_entry(entry: &Entry, meta: &Meta) -> Asset {
     asset
 }
 
+/// Recover the runtime [`Meta`] view from a stored [`Asset`].
+///
+/// The entry is needed to tell a user note apart from the auto note: the asset
+/// stores `description = note` when the user wrote one, otherwise the auto note
+/// (the script's `# comment`). Comparing against `entry.auto_note` lets us turn
+/// that back into an empty `Meta.note` so an auto note is never mistaken for a
+/// user-written one.
+pub fn meta_from_asset(entry: &Entry, asset: &Asset) -> Meta {
+    let note = match entry.auto_note.as_deref() {
+        Some(auto) if asset.description == auto => String::new(),
+        _ => asset.description.clone(),
+    };
+    Meta {
+        note,
+        tags: asset.tags.clone(),
+        command: asset.command.clone(),
+        env: asset
+            .env
+            .iter()
+            .map(|v| crate::model::EnvVar {
+                key: v.key.clone(),
+                value: v.value.clone(),
+                enabled: v.enabled,
+            })
+            .collect(),
+        favorite: asset.favorite,
+        last_run: asset.last_run.as_ref().map(|r| crate::model::RunRecord {
+            at: r.at,
+            duration_ms: r.duration_ms,
+            exit_code: r.exit_code,
+            args: r.args.clone(),
+        }),
+        param_history: asset.param_history.clone(),
+    }
+}
+
 /// The unified ID for an entry. The scheme is driven by the entry's kind so the
 /// ID prefix and the payload always agree.
 ///
@@ -257,5 +293,31 @@ mod tests {
         e.auto_note = Some("自动说明".into());
         let a = asset_from_entry(&e, &Meta::default());
         assert_eq!(a.description, "自动说明");
+    }
+
+    #[test]
+    fn meta_from_asset_distinguishes_note_from_auto_note() {
+        let mut e = entry(
+            Kind::Script,
+            "a.sh",
+            "/w/scripts/a.sh",
+            Source::ScriptDir(PathBuf::from("/w/scripts")),
+        );
+        e.auto_note = Some("自动说明".into());
+
+        // No user note: the asset stores the auto note, and reading it back
+        // must not mistake it for a user-written note.
+        let auto = asset_from_entry(&e, &Meta::default());
+        assert_eq!(meta_from_asset(&e, &auto).note, "");
+
+        // A user note survives the round-trip.
+        let written = asset_from_entry(
+            &e,
+            &Meta {
+                note: "手写".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(meta_from_asset(&e, &written).note, "手写");
     }
 }

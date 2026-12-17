@@ -4,9 +4,9 @@
 //! newer schema is refused rather than guessed at; loading an older one goes
 //! through [`crate::storage::migration`].
 //!
-//! The repository API is the intended boundary for the application layer, but
-//! `App` still drives the older `Store` until Sprint 04 converts it; the
-//! allowance below covers the parts no caller uses yet.
+//! The repository API is the persistence boundary for the application layer.
+//! Sprint 04 switched `App` from the legacy `store::Store` to `JsonRepository`;
+//! the allowance below covers the parts managers and the UI don't drive yet.
 #![allow(dead_code)]
 
 pub mod migration;

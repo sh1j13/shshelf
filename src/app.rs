@@ -3,8 +3,10 @@
 use std::path::PathBuf;
 
 use crate::model::{self, Entry, Kind, Meta, Source};
+use crate::ops;
 use crate::rcfile;
-use crate::store::{Paths, Store};
+use crate::storage::Workspace;
+use crate::storage::repository::{AssetRepository, JsonRepository, WorkspaceData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -195,8 +197,8 @@ pub struct App {
     pub focus: Focus,
     pub mode: Mode,
     pub search: String,
-    pub paths: Paths,
-    pub store: Store,
+    pub workspace: Workspace,
+    pub data: WorkspaceData,
     pub rc_files: Vec<rcfile::RcFile>,
     pub script_dir: PathBuf,
     pub preview_scroll: u16,
@@ -231,8 +233,7 @@ impl App {
         cwd: Option<PathBuf>,
     ) -> anyhow::Result<Self> {
         workspace.init()?;
-        let paths = Paths::for_workspace(&workspace);
-        let store = Store::load(&paths)?;
+        let data = JsonRepository::new().load(&workspace)?;
         let include_system = std::env::var_os("SHSHELF_SYSTEM").is_some();
         let mut app = App {
             entries: Vec::new(),
@@ -242,8 +243,8 @@ impl App {
             focus: Focus::List,
             mode: Mode::Normal,
             search: String::new(),
-            paths,
-            store,
+            workspace,
+            data,
             rc_files: Vec::new(),
             script_dir,
             preview_scroll: 0,
@@ -288,14 +289,18 @@ impl App {
 
         // Stable ordering: favorites first, then name.
         entries.sort_by(|a, b| {
-            let fa = self.store.meta(&a.id).favorite;
-            let fb = self.store.meta(&b.id).favorite;
+            let fa = self.data.meta_for(a).favorite;
+            let fb = self.data.meta_for(b).favorite;
             fb.cmp(&fa)
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
+        // Rebuild the persisted asset list from the fresh scan, carrying notes,
+        // tags and run history forward; assets without a matching entry are kept.
+        self.data.sync_assets(&entries);
         self.entries = entries;
         self.preview_cache = None;
         self.refilter();
+        self.save();
         Ok(())
     }
 
@@ -303,12 +308,12 @@ impl App {
         let anchor = self.current().map(|e| e.id.clone());
         let query = model::Query::parse(&self.search);
         let tab = self.tab;
-        let store = &self.store;
+        let data = &self.data;
         let entries = &self.entries;
 
         let mut scored: Vec<(usize, i32)> = Vec::new();
         for (i, e) in entries.iter().enumerate() {
-            let m = store.meta(&e.id);
+            let m = data.meta_for(e);
             let tab_ok = match tab {
                 Tab::All => true,
                 Tab::Favorites => m.favorite,
@@ -357,8 +362,8 @@ impl App {
         scored.sort_by(|(ia, sa), (ib, sb)| {
             let ea = &entries[*ia];
             let eb = &entries[*ib];
-            let fa = store.meta(&ea.id).favorite;
-            let fb = store.meta(&eb.id).favorite;
+            let fa = data.meta_for(ea).favorite;
+            let fb = data.meta_for(eb).favorite;
             fb.cmp(&fa)
                 .then_with(|| sb.cmp(sa))
                 .then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase()))
@@ -396,8 +401,8 @@ impl App {
     }
 
     pub fn current_meta(&self) -> Meta {
-        self.current_id()
-            .map(|id| self.store.meta(&id))
+        self.current()
+            .map(|e| self.data.meta_for(e))
             .unwrap_or_default()
     }
 
@@ -499,8 +504,10 @@ impl App {
     }
 
     pub fn toggle_selected_env(&mut self) {
-        let Some(id) = self.current_id() else { return };
-        let mut meta = self.store.meta(&id);
+        let Some(entry) = self.current().cloned() else {
+            return;
+        };
+        let mut meta = self.data.meta_for(&entry);
         if let Some(var) = meta.env.get_mut(self.env_selected) {
             var.enabled = !var.enabled;
             let state = if var.enabled {
@@ -509,7 +516,7 @@ impl App {
                 "已禁用"
             };
             let key = var.key.clone();
-            self.store.set_env(&id, meta.env);
+            self.data.set_env(&entry, meta.env);
             self.save();
             self.notify(format!("{key} {state}"), false);
         }
@@ -538,14 +545,14 @@ impl App {
     }
 
     pub fn save(&mut self) {
-        if let Err(e) = self.store.save(&self.paths) {
+        if let Err(e) = JsonRepository::new().save(&self.workspace, &self.data) {
             self.notify(format!("保存失败: {e}"), true);
         }
     }
 
     pub fn toggle_favorite(&mut self) {
-        if let Some(id) = self.current_id() {
-            let on = self.store.toggle_favorite(&id);
+        if let Some(entry) = self.current().cloned() {
+            let on = self.data.toggle_favorite(&entry);
             self.save();
             self.refilter();
             self.notify(if on { "已收藏" } else { "已取消收藏" }, false);
@@ -589,34 +596,35 @@ impl App {
                 self.refilter();
             }
             InputKind::Note => {
-                if let Some(id) = self.current_id() {
-                    self.store.set_note(&id, input.text.trim_end());
+                if let Some(entry) = self.current().cloned() {
+                    self.data.set_note(&entry, input.text.trim_end());
                     self.save();
                     self.notify("备注已保存", false);
                 }
             }
             InputKind::Tags => {
-                if let Some(id) = self.current_id() {
+                if let Some(entry) = self.current().cloned() {
                     let tags: Vec<String> = input
                         .text
                         .split([',', '，'])
                         .map(|t| t.trim().trim_start_matches('#').to_string())
                         .filter(|t| !t.is_empty())
                         .collect();
-                    self.store.set_tags(&id, tags);
+                    self.data.set_tags(&entry, tags);
                     self.save();
                     self.notify("标签已更新", false);
                 }
             }
             InputKind::Command => {
-                if let Some(id) = self.current_id() {
-                    self.store.set_command(&id, input.text.trim());
+                if let Some(entry) = self.current().cloned() {
+                    self.data.set_command(&entry, input.text.trim());
                     self.save();
                     self.notify("启动命令已更新", false);
                 }
             }
             InputKind::NewScript => {
-                match model::create_script(&self.paths.guard, &self.script_dir, &input.text) {
+                let guard = self.workspace.guard();
+                match model::create_script(&guard, &self.script_dir, &input.text) {
                     Ok(created) => {
                         let new_id = format!("script:{}", created.display());
                         if let Err(e) = self.reload() {
@@ -677,8 +685,8 @@ impl App {
         let target = entry.origin.clone().unwrap_or_else(|| entry.path.clone());
         // Respect the same boundary as every other write.
         let result = self
-            .paths
-            .guard
+            .workspace
+            .guard()
             .set_executable(&target)
             .map_err(|d| anyhow::anyhow!(d));
         match result {
@@ -703,24 +711,24 @@ impl App {
 
     /// Cycle to the next profile, wrapping; records the switch.
     pub fn next_profile(&mut self) {
-        if self.store.profiles.is_empty() {
+        if self.data.profiles.is_empty() {
             self.notify("还没有 profile，按 P 打开面板后按 a 新建", true);
             return;
         }
-        let current = self.store.active_profile.clone();
+        let current = self.data.active_profile.clone();
         let idx = current
             .as_ref()
-            .and_then(|n| self.store.profiles.iter().position(|p| &p.name == n))
-            .map(|i| (i + 1) % self.store.profiles.len())
+            .and_then(|n| self.data.profiles.iter().position(|p| &p.name == n))
+            .map(|i| (i + 1) % self.data.profiles.len())
             .unwrap_or(0);
-        let name = self.store.profiles[idx].name.clone();
-        self.store.set_active_profile(&name);
+        let name = self.data.profiles[idx].name.clone();
+        self.data.set_active_profile(&name);
         self.save();
         self.after_profile_switch(&name);
     }
 
     pub fn switch_profile(&mut self, name: &str) {
-        if self.store.set_active_profile(name) {
+        if self.data.set_active_profile(name) {
             self.save();
             self.after_profile_switch(name);
         }
@@ -728,23 +736,17 @@ impl App {
 
     /// Regenerate env.sh so the export reflects the new active profile.
     fn after_profile_switch(&mut self, name: &str) {
-        let n = self.store.active_profile_vars().len();
-        match self
-            .store
-            .export_env_sh(&self.paths, &self.script_dir, &self.entries)
-        {
+        let n = self.data.active_profile_vars().len();
+        match ops::export_env_sh(&self.data, &self.workspace, &self.script_dir, &self.entries) {
             Ok(_) => self.notify(format!("已切换到 profile '{name}'（{n} 个变量）"), false),
             Err(e) => self.notify(format!("已切换，但导出 env.sh 失败: {e}"), true),
         }
     }
 
     pub fn clear_profile(&mut self) {
-        self.store.clear_active_profile();
+        self.data.clear_active_profile();
         self.save();
-        match self
-            .store
-            .export_env_sh(&self.paths, &self.script_dir, &self.entries)
-        {
+        match ops::export_env_sh(&self.data, &self.workspace, &self.script_dir, &self.entries) {
             Ok(_) => self.notify("已停用 profile 并更新 env.sh", false),
             Err(e) => self.notify(format!("已停用 profile，但更新 env.sh 失败: {e}"), true),
         }
@@ -758,25 +760,27 @@ impl App {
             self.notify("profile 名不能为空", true);
             return None;
         }
-        if !self.store.ensure_profile(name) {
+        if !self.data.ensure_profile(name) {
             self.notify(format!("profile '{name}' 已存在"), true);
             return None;
         }
-        self.store.set_active_profile(name);
+        self.data.set_active_profile(name);
         self.save();
         self.after_profile_switch(name);
-        self.store.profiles.iter().position(|p| p.name == name)
+        self.data.profiles.iter().position(|p| p.name == name)
     }
 
     pub fn delete_profile(&mut self, name: &str) {
-        let was_active = self.store.active_profile.as_deref() == Some(name);
-        if self.store.remove_profile(name) {
+        let was_active = self.data.active_profile.as_deref() == Some(name);
+        if self.data.remove_profile(name) {
             self.save();
             if was_active {
-                match self
-                    .store
-                    .export_env_sh(&self.paths, &self.script_dir, &self.entries)
-                {
+                match ops::export_env_sh(
+                    &self.data,
+                    &self.workspace,
+                    &self.script_dir,
+                    &self.entries,
+                ) {
                     Ok(_) => self.notify(format!("已删除 profile '{name}' 并更新 env.sh"), false),
                     Err(e) => self.notify(
                         format!("已删除 profile '{name}'，但更新 env.sh 失败: {e}"),
@@ -791,26 +795,26 @@ impl App {
 
     /// Add or replace a variable in a specific profile.
     pub fn set_profile_var(&mut self, profile: &str, key: &str, value: &str) {
-        let Some(p) = self.store.profile(profile) else {
+        let Some(p) = self.data.profile(profile) else {
             self.notify(format!("profile '{profile}' 不存在"), true);
             return;
         };
         let mut vars = p.vars.clone();
         match vars.iter_mut().find(|v| v.key == key) {
             Some(v) => v.value = value.to_string(),
-            None => vars.push(crate::model::EnvVar {
+            None => vars.push(crate::core::asset::ProfileVar {
                 key: key.to_string(),
                 value: value.to_string(),
                 enabled: true,
+                ..Default::default()
             }),
         }
-        self.store.set_profile_vars(profile, vars);
+        self.data.set_profile_vars(profile, vars);
         self.save();
         // Keep env.sh in sync with the active profile.
-        if self.store.active_profile.as_deref() == Some(profile) {
-            let _ = self
-                .store
-                .export_env_sh(&self.paths, &self.script_dir, &self.entries);
+        if self.data.active_profile.as_deref() == Some(profile) {
+            let _ =
+                ops::export_env_sh(&self.data, &self.workspace, &self.script_dir, &self.entries);
         }
         self.notify(format!("{profile}: {key}={value}"), false);
     }
@@ -819,7 +823,7 @@ impl App {
 
     /// Trash a specific file already confirmed by the user.
     pub fn trash_current_file(&mut self, file: &std::path::Path) -> anyhow::Result<String> {
-        let item = self.store.trash_file(&self.paths, file)?;
+        let item = ops::trash_file(&mut self.data, &self.workspace, file)?;
         self.save();
         self.reload()?;
         Ok(format!(
@@ -829,7 +833,7 @@ impl App {
     }
 
     pub fn purge_trash(&mut self, id: &str) {
-        match self.store.purge_trashed(&self.paths, id) {
+        match ops::purge_trashed(&mut self.data, &self.workspace, id) {
             Ok(()) => {
                 self.save();
                 self.notify("已永久删除", false);
@@ -844,7 +848,7 @@ impl App {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let n = self.store.purge_older_than(&self.paths, days, now);
+        let n = ops::purge_older_than(&mut self.data, &self.workspace, days, now);
         if n > 0 {
             self.save();
             self.notify(

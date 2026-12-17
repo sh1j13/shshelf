@@ -152,11 +152,10 @@ pub fn is_valid_env_key(s: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// A named set of environment variables, switched as a unit.
+/// A named set of environment variables in the v1 on-disk shape.
 ///
-/// `dev` and `prod` are the common case, but any name works. Exactly one
-/// profile is active at a time; its variables are exported by `env.sh` and by
-/// runs started from shshelf.
+/// The live model uses [`crate::core::asset::Profile`]; this struct remains only
+/// so [`crate::storage::migration::LegacyStore`] can read pre-workspace data.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
@@ -165,42 +164,6 @@ pub struct Profile {
     pub description: String,
     #[serde(default)]
     pub vars: Vec<EnvVar>,
-}
-
-impl Profile {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            ..Default::default()
-        }
-    }
-
-    /// Enabled variables with a non-empty key.
-    pub fn active_vars(&self) -> impl Iterator<Item = &EnvVar> {
-        self.vars.iter().filter(|v| v.enabled && !v.key.is_empty())
-    }
-}
-
-/// A file that was moved to `.shshelf/trash/` instead of being deleted.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TrashItem {
-    /// Unique id; also the directory name under `trash/`.
-    pub id: String,
-    /// Where the file was before it was trashed, for restoration.
-    pub original: PathBuf,
-    /// Unix timestamp of when it was trashed.
-    pub at: i64,
-    /// Size in bytes, for display.
-    pub size: u64,
-}
-
-impl TrashItem {
-    pub fn display_name(&self) -> String {
-        self.original
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.original.display().to_string())
-    }
 }
 
 /// How the user wants to start things.

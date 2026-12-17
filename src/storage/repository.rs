@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::asset::{Asset, AssetId, Profile, RunRecord};
+use crate::core::asset::{Asset, AssetId, Profile, ProfileVar};
 use crate::storage::Workspace;
 use crate::storage::migration;
 
@@ -106,11 +106,136 @@ impl WorkspaceData {
             .unwrap_or_default()
     }
 
-    /// Append a run record to one asset.
-    pub fn record_run(&mut self, id: &AssetId, record: RunRecord, history_limit: usize) {
-        if let Some(a) = self.assets.get_mut(id) {
-            a.record_run(record, history_limit);
+    /// The asset for an entry, creating an empty one from the entry if absent.
+    fn asset_for_mut(&mut self, entry: &crate::model::Entry) -> &mut Asset {
+        let id = crate::core::convert::asset_id(entry);
+        self.assets.entry(id).or_insert_with(|| {
+            crate::core::convert::asset_from_entry(entry, &crate::model::Meta::default())
+        })
+    }
+
+    pub fn set_note(&mut self, entry: &crate::model::Entry, note: &str) {
+        self.asset_for_mut(entry).description = note.to_string();
+    }
+
+    pub fn set_tags(&mut self, entry: &crate::model::Entry, tags: Vec<String>) {
+        self.asset_for_mut(entry).tags = tags;
+    }
+
+    pub fn set_command(&mut self, entry: &crate::model::Entry, command: &str) {
+        self.asset_for_mut(entry).command = command.to_string();
+    }
+
+    pub fn set_env(&mut self, entry: &crate::model::Entry, env: Vec<crate::model::EnvVar>) {
+        self.asset_for_mut(entry).env = env
+            .into_iter()
+            .map(|v| crate::core::asset::EnvVar {
+                key: v.key,
+                value: v.value,
+                enabled: v.enabled,
+            })
+            .collect();
+    }
+
+    pub fn toggle_favorite(&mut self, entry: &crate::model::Entry) -> bool {
+        let a = self.asset_for_mut(entry);
+        a.favorite = !a.favorite;
+        a.favorite
+    }
+
+    pub fn record_run(&mut self, entry: &crate::model::Entry, record: crate::model::RunRecord) {
+        let asset_record = crate::core::asset::RunRecord {
+            at: record.at,
+            duration_ms: record.duration_ms,
+            exit_code: record.exit_code,
+            args: record.args,
+            cwd: None,
+            profile: None,
+            log: None,
+        };
+        self.asset_for_mut(entry).record_run(asset_record, 10);
+    }
+
+    pub fn param_history(&self, entry: &crate::model::Entry) -> Vec<String> {
+        let id = crate::core::convert::asset_id(entry);
+        self.assets
+            .get(&id)
+            .map(|a| a.param_history.clone())
+            .unwrap_or_default()
+    }
+
+    /// Runtime metadata for a scanned entry: prefer the stored asset (keyed by
+    /// the entry's unified id), then fall back to metadata imported from a v1
+    /// store (keyed by the legacy id) on the first scan after migration.
+    pub fn meta_for(&self, entry: &crate::model::Entry) -> crate::model::Meta {
+        let id = crate::core::convert::asset_id(entry);
+        if let Some(asset) = self.assets.get(&id) {
+            return crate::core::convert::meta_from_asset(entry, asset);
         }
+        if let Some(meta) = self.legacy_meta.get(&entry.id) {
+            return meta.clone();
+        }
+        crate::model::Meta::default()
+    }
+
+    /// Rebuild `assets` from a fresh scan, carrying metadata forward for every
+    /// entry. Assets with no matching entry are kept, so a note or tag on a
+    /// temporarily missing script survives — the same behaviour the legacy store
+    /// had by keeping `entries` keyed independently of the scan.
+    pub fn sync_assets(&mut self, entries: &[crate::model::Entry]) {
+        // Collect first (immutable borrow of `self`), then insert, so a lookup
+        // always sees the previous state rather than a partially rebuilt map.
+        let rebuilt: Vec<(AssetId, Asset)> = entries
+            .iter()
+            .map(|entry| {
+                let meta = self.meta_for(entry);
+                let asset = crate::core::convert::asset_from_entry(entry, &meta);
+                (asset.id.clone(), asset)
+            })
+            .collect();
+        for (id, asset) in rebuilt {
+            self.assets.insert(id, asset);
+        }
+    }
+
+    pub fn ensure_profile(&mut self, name: &str) -> bool {
+        if self.profile(name).is_some() {
+            return false;
+        }
+        self.profiles.push(Profile::new(name));
+        true
+    }
+
+    /// Switch the active profile. Returns `false` if no such profile exists.
+    pub fn set_active_profile(&mut self, name: &str) -> bool {
+        if self.profile(name).is_none() {
+            return false;
+        }
+        self.active_profile = Some(name.to_string());
+        true
+    }
+
+    pub fn clear_active_profile(&mut self) {
+        self.active_profile = None;
+    }
+
+    pub fn remove_profile(&mut self, name: &str) -> bool {
+        let before = self.profiles.len();
+        self.profiles.retain(|p| p.name != name);
+        if self.active_profile.as_deref() == Some(name) {
+            self.active_profile = None;
+        }
+        self.profiles.len() != before
+    }
+
+    pub fn set_profile_vars(&mut self, name: &str, vars: Vec<ProfileVar>) {
+        if let Some(p) = self.profiles.iter_mut().find(|p| p.name == name) {
+            p.vars = vars;
+        }
+    }
+
+    pub fn trash_item(&self, id: &str) -> Option<&TrashItem> {
+        self.trash.iter().find(|t| t.id == id)
     }
 }
 
@@ -137,9 +262,11 @@ impl AssetRepository for JsonRepository {
     fn load(&self, workspace: &Workspace) -> anyhow::Result<WorkspaceData> {
         let path = workspace.assets_file();
         if !path.exists() {
-            // First run in this workspace: import pre-workspace state if there is
-            // any, otherwise start empty.
-            let legacy = migration::detect_legacy_store();
+            // First run in this workspace: import the most recent legacy state.
+            // v0.2.0 wrote the workspace-local `store/store.json`; only fall back
+            // to the pre-workspace `.shshelf/store.json` (v0.1) when that is gone.
+            let legacy = migration::detect_workspace_store(workspace)
+                .or_else(migration::detect_legacy_store);
             let mut data = match legacy {
                 Some(path) => {
                     let store = migration::read_legacy(&path)?;
@@ -402,14 +529,116 @@ mod legacy_import_tests {
         assert_eq!(std::fs::read_to_string(&legacy_path).unwrap(), legacy);
     }
 
-    /// `assets.json` (repository) and `store.json` (legacy Store) must not share
-    /// a path: an import used to be clobbered by the repository's own save.
+    /// The assets file lives under `store/` with a versioned name.
     #[test]
-    fn repository_and_legacy_store_use_different_files() {
+    fn assets_file_lives_under_store_dir() {
         let ws = Workspace::at("/tmp/shshelf-paths-check");
-        let paths = crate::store::Paths::for_workspace(&ws);
-        assert_ne!(paths.store, ws.assets_file());
-        assert_eq!(paths.store, ws.store_dir().join("store.json"));
         assert_eq!(ws.assets_file(), ws.store_dir().join("assets.json"));
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    use crate::model::{Entry, EnvVar, Health, Kind, Meta, Source};
+    use std::path::PathBuf;
+
+    fn entry(path: &str) -> Entry {
+        Entry {
+            id: format!("script:{path}"),
+            name: path.rsplit('/').next().unwrap_or(path).to_string(),
+            kind: Kind::Script,
+            path: PathBuf::from(path),
+            origin: None,
+            executable: true,
+            in_path: false,
+            size: 0,
+            modified: None,
+            path_dir: None,
+            source: Source::ScriptDir(PathBuf::from("/w/scripts")),
+            auto_note: None,
+            line_no: None,
+            raw_def: None,
+            health: Health::default(),
+        }
+    }
+
+    fn run(code: Option<i32>, args: &str) -> crate::model::RunRecord {
+        crate::model::RunRecord {
+            at: 100,
+            duration_ms: 5,
+            exit_code: code,
+            args: args.to_string(),
+        }
+    }
+
+    #[test]
+    fn record_run_keeps_history_and_caps() {
+        let mut data = WorkspaceData::new();
+        let e = entry("/w/r.sh");
+        data.record_run(&e, run(Some(0), "--full"));
+        data.record_run(&e, run(Some(1), "--dry"));
+        assert_eq!(data.param_history(&e), vec!["--dry", "--full"]);
+        assert!(!data.meta_for(&e).last_run.as_ref().unwrap().ok());
+
+        // Repeating an old arg moves it to the front without duplicating.
+        data.record_run(&e, run(Some(0), "--full"));
+        assert_eq!(data.param_history(&e), vec!["--full", "--dry"]);
+
+        for i in 0..15 {
+            data.record_run(&e, run(Some(0), &format!("--a{i}")));
+        }
+        assert_eq!(data.param_history(&e).len(), 10);
+        assert_eq!(data.param_history(&e)[0], "--a14");
+    }
+
+    #[test]
+    fn empty_args_never_enter_history() {
+        let mut data = WorkspaceData::new();
+        let e = entry("/w/y.sh");
+        data.record_run(&e, run(Some(0), "   "));
+        assert!(data.param_history(&e).is_empty());
+    }
+
+    #[test]
+    fn sync_assets_carries_metadata_from_legacy_and_roundtrips() {
+        let mut data = WorkspaceData::new();
+        data.legacy_meta.insert(
+            "script:/w/a.sh".into(),
+            Meta {
+                note: "备份".into(),
+                tags: vec!["db".into()],
+                favorite: true,
+                env: vec![EnvVar {
+                    key: "DB".into(),
+                    value: "main".into(),
+                    enabled: true,
+                }],
+                ..Default::default()
+            },
+        );
+        let e = entry("/w/a.sh");
+        data.sync_assets(std::slice::from_ref(&e));
+
+        let meta = data.meta_for(&e);
+        assert_eq!(meta.note, "备份");
+        assert_eq!(meta.tags, vec!["db"]);
+        assert!(meta.favorite);
+        assert_eq!(meta.env.len(), 1);
+
+        // The asset is now keyed by the unified id, and further edits hit it.
+        let id = crate::core::convert::asset_id(&e);
+        assert!(data.assets.contains_key(&id));
+        data.set_note(&e, "新备注");
+        assert_eq!(data.meta_for(&e).note, "新备注");
+    }
+
+    #[test]
+    fn removing_active_profile_clears_activation() {
+        let mut data = WorkspaceData::new();
+        data.ensure_profile("dev");
+        data.set_active_profile("dev");
+        assert!(data.remove_profile("dev"));
+        assert_eq!(data.active_profile, None);
     }
 }

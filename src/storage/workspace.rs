@@ -87,6 +87,16 @@ impl Workspace {
         self.store_dir().join("assets.json")
     }
 
+    /// The generated shell snippet the user can `source`.
+    pub fn env_sh_file(&self) -> PathBuf {
+        self.root.join("env.sh")
+    }
+
+    /// The link farm: one extension-less symlink per script, added to PATH.
+    pub fn bin_dir(&self) -> PathBuf {
+        self.root.join("bin")
+    }
+
     pub fn history_file(&self) -> PathBuf {
         self.store_dir().join("history.json")
     }
