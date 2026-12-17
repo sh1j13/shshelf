@@ -64,6 +64,7 @@ impl Workspace {
             self.trash_dir(),
             self.backups_dir(),
             self.logs_dir(),
+            self.plugins_dir(),
         ] {
             guard
                 .create_dir(&dir)
@@ -97,9 +98,34 @@ impl Workspace {
         self.root.join("env.sh")
     }
 
+    /// Fish-compatible environment snippet (`source env.fish`).
+    pub fn env_fish_file(&self) -> PathBuf {
+        self.root.join("env.fish")
+    }
+
     /// The generated shell alias file the user can `source`.
     pub fn aliases_sh_file(&self) -> PathBuf {
         self.root.join("aliases.sh")
+    }
+
+    /// Fish-compatible alias file (`source aliases.fish`).
+    pub fn aliases_fish_file(&self) -> PathBuf {
+        self.root.join("aliases.fish")
+    }
+
+    /// Unified bash/zsh loader (`source init.sh`).
+    pub fn init_sh_file(&self) -> PathBuf {
+        self.root.join("init.sh")
+    }
+
+    /// Unified Fish loader (`source init.fish`).
+    pub fn init_fish_file(&self) -> PathBuf {
+        self.root.join("init.fish")
+    }
+
+    /// Directory for executable plugins (`shshelf-*`).
+    pub fn plugins_dir(&self) -> PathBuf {
+        self.root.join("plugins")
     }
 
     /// The link farm: one extension-less symlink per script, added to PATH.

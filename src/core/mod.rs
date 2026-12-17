@@ -12,5 +12,7 @@
 
 pub mod asset;
 pub mod convert;
+pub mod health;
+pub mod keyring;
 pub mod query;
 pub mod secret;

@@ -135,6 +135,7 @@ pub fn export_aliases_sh(data: &WorkspaceData, workspace: &Workspace) -> anyhow:
             match al.shell.as_str() {
                 "bash" => bash_only.push(al),
                 "zsh" => zsh_only.push(al),
+                "fish" => {} // Exported to aliases.fish instead.
                 _ => common.push(al),
             }
         }
@@ -178,6 +179,52 @@ pub fn export_aliases_sh(data: &WorkspaceData, workspace: &Workspace) -> anyhow:
         .guard()
         .write_atomic_private(&target, out.as_bytes())
         .map_err(|d| anyhow::anyhow!("导出 aliases.sh 失败: {d}"))?;
+    Ok(target)
+}
+
+/// Export enabled common and Fish-specific managed aliases to
+/// `<workspace>/aliases.fish` atomically with `0600` permissions.
+pub fn export_aliases_fish(data: &WorkspaceData, workspace: &Workspace) -> anyhow::Result<PathBuf> {
+    let target = workspace.aliases_fish_file();
+    let mut out = String::new();
+    out.push_str("# 由 shshelf 自动生成（Fish）— 请勿直接编辑\n");
+    out.push_str("# 如需生效，可手动将下面这行加入 ~/.config/fish/config.fish：\n");
+    out.push_str(&format!(
+        "#   source {}\n\n",
+        shell_quote(&target.display().to_string())
+    ));
+
+    let mut items: Vec<&AliasData> = Vec::new();
+    for asset in list_aliases(data) {
+        if !asset.managed {
+            continue;
+        }
+        if let AssetData::Alias(al) = &asset.data {
+            if !al.enabled || !is_valid_alias_name(&al.alias_name) || al.command.trim().is_empty() {
+                continue;
+            }
+            if al.shell.is_empty() || al.shell == "fish" {
+                items.push(al);
+            }
+        }
+    }
+
+    if items.is_empty() {
+        out.push_str("#（当前没有适用于 Fish 的已启用托管别名）\n");
+    } else {
+        for al in items {
+            out.push_str(&format!(
+                "alias {} {}\n",
+                al.alias_name,
+                shell_quote(&al.command)
+            ));
+        }
+    }
+
+    workspace
+        .guard()
+        .write_atomic_private(&target, out.as_bytes())
+        .map_err(|d| anyhow::anyhow!("导出 aliases.fish 失败: {d}"))?;
     Ok(target)
 }
 
@@ -241,6 +288,21 @@ mod tests {
     fn rejects_unsafe_alias_name_or_unknown_shell() {
         let mut data = WorkspaceData::new();
         assert!(create_alias(&mut data, "sh", "bad;rm", "ls", "", true).is_err());
-        assert!(create_alias(&mut data, "fish", "gs", "git status", "", true).is_err());
+        assert!(create_alias(&mut data, "nushell", "gs", "git status", "", true).is_err());
+    }
+
+    #[test]
+    fn fish_export_includes_common_and_fish_aliases_only() {
+        let ws = TempWs::new("fish");
+        let mut data = WorkspaceData::new();
+        create_alias(&mut data, "sh", "gs", "git status", "", true).unwrap();
+        create_alias(&mut data, "fish", "ll", "ls -lah", "", true).unwrap();
+        create_alias(&mut data, "zsh", "zonly", "echo z", "", true).unwrap();
+
+        let p = export_aliases_fish(&data, &ws.0).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(text.contains("alias gs 'git status'"));
+        assert!(text.contains("alias ll 'ls -lah'"));
+        assert!(!text.contains("zonly"));
     }
 }

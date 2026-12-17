@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-17
+
+完整能力增强版：Profiles 与 Shell 统一加载器、Profile 差异比较、五类资产统一健康检查、Fish Shell 支持、系统密钥环接入与轻量插件机制。
+
+### Added
+
+- **Profiles 与 Shell 统一集成**：`shshelf profile init` 生成 `init.sh`（bash/zsh）与 `init.fish`（Fish）加载器（带 `shshelf-reload` 函数）；`env.sh` / `env.fish` 导出 `SHSHELF_ACTIVE_PROFILE`，`shshelf profile status` 清晰区分「目标 Profile」与「当前终端已加载 Profile」。
+- **Profile 差异比较**：`shshelf profile diff <p1> <p2> [--reveal]` 对比两套 Profile（合并 `Profile::vars` 与托管环境变量资产），敏感变量默认脱敏显示。
+- **统一健康检查（`shshelf doctor`）**：`core::health` 将健康检查从脚本扩展到全部五类资产（Script / Command / Environment / Alias / Compose），支持 `--update` 回写资产状态。
+- **Fish Shell 支持**：支持 `alias --shell fish`、`--export-fish` 与 `alias export --fish`，原子写入 `0600` 权限的 `env.fish` 与 `aliases.fish`。
+- **系统密钥环接入（`shshelf secret`）**：`core::keyring` 适配 Linux `secret-tool`（GNOME Keyring / KDE Wallet）与 macOS `security` CLI，密码经 stdin 传递不落命令行，保持零 C 依赖与 musl 静态编译兼容，无密钥环环境优雅降级。
+- **轻量插件机制（`shshelf plugin`）**：`plugins` 模块自动发现 `<workspace>/plugins/shshelf-*` 与 `$PATH` 中的可执行插件，执行时自动注入 `SHSHELF_WORKSPACE` 与 `SHSHELF_VERSION`。
+
 ## [1.0.0] - 2026-12-17
 
 首个正式版本（M3 里程碑）：五类核心资产统一管理、全局工作空间、备份与安全恢复、三栏 TUI 与完整 CLI、以及端到端集成测试。

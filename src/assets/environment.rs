@@ -130,6 +130,124 @@ pub fn display_value(env: &EnvironmentData, reveal: bool) -> &str {
     }
 }
 
+/// Environment variable set by `env.sh` / `env.fish` so shshelf can distinguish
+/// the target saved profile from the profile actually loaded in the current shell.
+pub const LOADED_PROFILE_ENV: &str = "SHSHELF_ACTIVE_PROFILE";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileSyncStatus {
+    pub target: Option<String>,
+    pub loaded: Option<String>,
+}
+
+impl ProfileSyncStatus {
+    pub fn in_sync(&self) -> bool {
+        self.target == self.loaded
+    }
+}
+
+/// Inspect the saved target profile vs. the currently loaded shell profile.
+pub fn profile_sync_status(data: &WorkspaceData) -> ProfileSyncStatus {
+    let loaded = std::env::var(LOADED_PROFILE_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    ProfileSyncStatus {
+        target: data.active_profile.clone(),
+        loaded,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileVarEntry {
+    pub value: String,
+    pub secret: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffKind {
+    OnlyLeft(ProfileVarEntry),
+    OnlyRight(ProfileVarEntry),
+    Changed {
+        left: ProfileVarEntry,
+        right: ProfileVarEntry,
+    },
+    Unchanged(ProfileVarEntry),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileDiff {
+    pub left_name: String,
+    pub right_name: String,
+    pub items: Vec<(String, DiffKind)>,
+}
+
+/// Collect effective enabled variables for a profile, combining `Profile::vars`
+/// and managed `AssetType::Environment` assets belonging to that profile.
+pub fn effective_profile_vars(
+    data: &WorkspaceData,
+    profile: &str,
+) -> std::collections::BTreeMap<String, ProfileVarEntry> {
+    let mut map = std::collections::BTreeMap::new();
+    if let Some(p) = data.profile(profile) {
+        for v in p.active_vars() {
+            map.insert(
+                v.key.clone(),
+                ProfileVarEntry {
+                    value: v.value.clone(),
+                    secret: v.secret,
+                },
+            );
+        }
+    }
+    for a in list_envs(data, Some(profile)) {
+        if let AssetData::Environment(e) = &a.data {
+            if a.managed && e.enabled {
+                map.insert(
+                    e.key.clone(),
+                    ProfileVarEntry {
+                        value: e.value.clone(),
+                        secret: e.secret,
+                    },
+                );
+            }
+        }
+    }
+    map
+}
+
+/// Compare two profiles' effective variables.
+pub fn diff_profiles(data: &WorkspaceData, left: &str, right: &str) -> ProfileDiff {
+    let l_map = effective_profile_vars(data, left);
+    let r_map = effective_profile_vars(data, right);
+    let mut keys = std::collections::BTreeSet::new();
+    keys.extend(l_map.keys().cloned());
+    keys.extend(r_map.keys().cloned());
+
+    let mut items = Vec::with_capacity(keys.len());
+    for k in keys {
+        let kind = match (l_map.get(&k), r_map.get(&k)) {
+            (Some(lv), None) => DiffKind::OnlyLeft(lv.clone()),
+            (None, Some(rv)) => DiffKind::OnlyRight(rv.clone()),
+            (Some(lv), Some(rv)) if lv.value != rv.value || lv.secret != rv.secret => {
+                DiffKind::Changed {
+                    left: lv.clone(),
+                    right: rv.clone(),
+                }
+            }
+            (Some(lv), Some(_)) => DiffKind::Unchanged(lv.clone()),
+            (None, None) => unreachable!(),
+        };
+        items.push((k, kind));
+    }
+
+    ProfileDiff {
+        left_name: left.to_string(),
+        right_name: right.to_string(),
+        items,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +302,33 @@ mod tests {
         let mut data = WorkspaceData::new();
         let err = create_env(&mut data, None, "BAD-KEY", "1", "", false, true).unwrap_err();
         assert!(err.to_string().contains("无效的环境变量名"));
+    }
+
+    #[test]
+    fn diffs_two_profiles_across_added_removed_changed_and_unchanged() {
+        let mut data = WorkspaceData::new();
+        create_env(&mut data, Some("dev"), "HOST", "localhost", "", false, true).unwrap();
+        create_env(&mut data, Some("dev"), "PORT", "8080", "", false, true).unwrap();
+        create_env(&mut data, Some("dev"), "DEBUG", "1", "", false, true).unwrap();
+
+        create_env(
+            &mut data,
+            Some("prod"),
+            "HOST",
+            "api.example.com",
+            "",
+            false,
+            true,
+        )
+        .unwrap();
+        create_env(&mut data, Some("prod"), "PORT", "8080", "", false, true).unwrap();
+        create_env(&mut data, Some("prod"), "TOKEN", "sec", "", true, true).unwrap();
+
+        let diff = diff_profiles(&data, "dev", "prod");
+        assert_eq!(diff.items.len(), 4);
+        assert!(matches!(diff.items[0], (ref k, DiffKind::OnlyLeft(_)) if k == "DEBUG"));
+        assert!(matches!(diff.items[1], (ref k, DiffKind::Changed { .. }) if k == "HOST"));
+        assert!(matches!(diff.items[2], (ref k, DiffKind::Unchanged(_)) if k == "PORT"));
+        assert!(matches!(diff.items[3], (ref k, DiffKind::OnlyRight(_)) if k == "TOKEN"));
     }
 }

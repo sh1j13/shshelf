@@ -239,8 +239,9 @@ shshelf <子命令> [参数...]
       --list            列出发现的条目后退出
       --list-rc         打印解析出的 shell 定义后退出
       --export-env      生成工作空间的 env.sh
+      --export-fish     生成 Fish 格式的 env.fish 与 aliases.fish
       --export-aliases  生成工作空间的 aliases.sh
-      --profile <NAME>  配合 --export-env：导出指定 profile（不改保存的选择）
+      --profile <NAME>  配合 --export-env/--export-fish：导出指定 profile（不改保存的选择）
   -h, --help            显示帮助
   -V, --version         显示版本
 
@@ -249,8 +250,12 @@ shshelf <子命令> [参数...]
   script    import|edit|rm                            导入/编辑/删除托管脚本
   command   sync|check                                索引 PATH 命令与可用性检查
   env       add|set|rm|list                           环境变量 CRUD（支持 --secret 与启停）
-  alias     add|set|rm|list|export                    别名 CRUD 与 aliases.sh 导出
+  alias     add|set|rm|list|export                    别名 CRUD 与 aliases.sh / aliases.fish 导出
   compose   import|services|up|stop|restart|ps|logs|rm Docker Compose 项目管理与执行
+  profile   status|diff|init                          Profile 状态同步、差异比较与 Shell 加载器
+  doctor    [--update]                                五类资产统一健康检查
+  secret    status|set|get|rm                         系统密钥环凭据管理（secret-tool / security）
+  plugin    list|run                                  发现与执行 shshelf-* 插件
   workspace status|reindex                            工作空间概览与索引重建
   backup    create|list|preview|restore               手动备份、列表、预览与恢复
 ```
@@ -310,8 +315,9 @@ src/
 ├── model.rs    # 条目模型、扫描、健康检查、模糊匹配
 ├── rcfile.rs   # shell rc 文件只读解析
 ├── launch.rs   # tmux / 前台执行 / 编辑器
-├── ops.rs      # env.sh 与 bin/ 软链农场导出、回收站文件操作
-├── core/       # 统一资产模型（asset）、适配器（convert）、统一查询（query）、敏感脱敏（secret）
+├── ops.rs      # env.sh / env.fish / init.sh / init.fish 与 bin/ 软链农场导出、回收站操作
+├── plugins.rs  # 轻量可执行插件（shshelf-*）发现与执行
+├── core/       # 资产模型（asset）、适配器（convert）、查询（query）、健康检查（health）、脱敏（secret）、系统密钥环（keyring）
 ├── assets/     # 五类资产管理（scripts / commands / environment / aliases / compose）
 ├── storage/    # 全局工作空间（workspace）、JSON 仓库（repository）、索引（index）、备份恢复（backup）、迁移（migration）
 └── safety.rs   # 写入边界（多根 Guard + 0600 原子私有写入）

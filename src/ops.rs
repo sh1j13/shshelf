@@ -99,6 +99,10 @@ pub fn export_env_sh_with_profile(
         .or_else(|| data.active_profile());
     if let Some(p) = chosen {
         out.push_str(&format!("# 激活的 profile: {}\n", p.name));
+        out.push_str(&format!(
+            "export SHSHELF_ACTIVE_PROFILE={}\n",
+            shell_quote(&p.name)
+        ));
         if !p.description.trim().is_empty() {
             out.push_str(&format!("# {}\n", p.description));
         }
@@ -113,6 +117,8 @@ pub fn export_env_sh_with_profile(
             out.push_str(&format!("export {}={}\n", v.key, shell_quote(&v.value)));
         }
         out.push('\n');
+    } else {
+        out.push_str("unset SHSHELF_ACTIVE_PROFILE 2>/dev/null || true\n\n");
     }
 
     // Export managed Environment assets matching the active/override profile
@@ -168,6 +174,116 @@ pub fn export_env_sh_with_profile(
         .write_atomic_private(&env_sh, out.as_bytes())
         .map_err(|d| anyhow::anyhow!(d))?;
     Ok(env_sh)
+}
+
+/// Export a Fish-compatible environment snippet to `<workspace>/env.fish` with
+/// `0600` permissions.
+pub fn export_env_fish_with_profile(
+    data: &WorkspaceData,
+    workspace: &Workspace,
+    script_dir: &Path,
+    entries: &[Entry],
+    profile_override: Option<&str>,
+) -> anyhow::Result<PathBuf> {
+    let guard = workspace.guard();
+    let env_fish = workspace.env_fish_file();
+    let bin_dir = workspace.bin_dir();
+
+    let _ = sync_script_links(data, workspace, script_dir, entries)?;
+
+    let mut out = String::new();
+    out.push_str("# 由 shshelf 自动生成（Fish）— 请勿直接编辑\n");
+    out.push_str(&format!(
+        "#   source {}\n\n",
+        shell_quote(&env_fish.display().to_string())
+    ));
+    out.push_str(&format!(
+        "fish_add_path -p {}\n\n",
+        shell_quote(&bin_dir.display().to_string())
+    ));
+
+    let chosen = profile_override
+        .and_then(|n| data.profile(n))
+        .or_else(|| data.active_profile());
+    if let Some(p) = chosen {
+        out.push_str(&format!("# 激活的 profile: {}\n", p.name));
+        out.push_str(&format!(
+            "set -gx SHSHELF_ACTIVE_PROFILE {}\n",
+            shell_quote(&p.name)
+        ));
+        for v in p
+            .active_vars()
+            .filter(|v| crate::model::is_valid_env_key(&v.key))
+        {
+            out.push_str(&format!("set -gx {} {}\n", v.key, shell_quote(&v.value)));
+        }
+        out.push('\n');
+    } else {
+        out.push_str("set -e SHSHELF_ACTIVE_PROFILE\n\n");
+    }
+
+    let active_profile_name = profile_override
+        .or_else(|| chosen.map(|p| p.name.as_str()))
+        .unwrap_or(crate::assets::environment::DEFAULT_PROFILE);
+    for a in crate::assets::environment::list_envs(data, Some(active_profile_name)) {
+        if let crate::core::asset::AssetData::Environment(e) = &a.data {
+            if a.managed && e.enabled && crate::model::is_valid_env_key(&e.key) {
+                out.push_str(&format!("set -gx {} {}\n", e.key, shell_quote(&e.value)));
+            }
+        }
+    }
+
+    guard
+        .write_atomic_private(&env_fish, out.as_bytes())
+        .map_err(|d| anyhow::anyhow!(d))?;
+    Ok(env_fish)
+}
+
+/// Generate unified shell loader scripts (`init.sh` for bash/zsh and
+/// `init.fish` for Fish) that source the workspace env and aliases files and
+/// provide a `shshelf-reload` helper function.
+pub fn export_shell_init(workspace: &Workspace) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let guard = workspace.guard();
+    let init_sh = workspace.init_sh_file();
+    let init_fish = workspace.init_fish_file();
+    let env_sh = shell_quote(&workspace.env_sh_file().display().to_string());
+    let aliases_sh = shell_quote(&workspace.aliases_sh_file().display().to_string());
+    let env_fish = shell_quote(&workspace.env_fish_file().display().to_string());
+    let aliases_fish = shell_quote(&workspace.aliases_fish_file().display().to_string());
+
+    let sh_body = format!(
+        "# 由 shshelf 自动生成（bash / zsh 统一加载器）\n\
+         # 将下面这行加入 ~/.zshrc 或 ~/.bashrc：\n\
+         #   source {}\n\n\
+         [ -f {env_sh} ] && source {env_sh}\n\
+         [ -f {aliases_sh} ] && source {aliases_sh}\n\n\
+         shshelf-reload() {{\n\
+           [ -f {env_sh} ] && source {env_sh}\n\
+           [ -f {aliases_sh} ] && source {aliases_sh}\n\
+         }}\n",
+        shell_quote(&init_sh.display().to_string())
+    );
+
+    let fish_body = format!(
+        "# 由 shshelf 自动生成（Fish 统一加载器）\n\
+         # 将下面这行加入 ~/.config/fish/config.fish：\n\
+         #   source {}\n\n\
+         test -f {env_fish}; and source {env_fish}\n\
+         test -f {aliases_fish}; and source {aliases_fish}\n\n\
+         function shshelf-reload\n\
+           test -f {env_fish}; and source {env_fish}\n\
+           test -f {aliases_fish}; and source {aliases_fish}\n\
+         end\n",
+        shell_quote(&init_fish.display().to_string())
+    );
+
+    guard
+        .write_atomic_private(&init_sh, sh_body.as_bytes())
+        .map_err(|d| anyhow::anyhow!("写入 init.sh 失败: {d}"))?;
+    guard
+        .write_atomic_private(&init_fish, fish_body.as_bytes())
+        .map_err(|d| anyhow::anyhow!("写入 init.fish 失败: {d}"))?;
+    Ok((init_sh, init_fish))
 }
 
 /// Reconcile the workspace `bin/` with the scripts that currently exist.

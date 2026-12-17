@@ -10,6 +10,7 @@ mod event;
 mod launch;
 mod model;
 mod ops;
+mod plugins;
 mod rcfile;
 mod safety;
 mod storage;
@@ -30,8 +31,9 @@ shshelf — 个人开发者环境管理器（脚本、命令、环境变量、�
       --list            列出发现的条目与 PATH 状态后退出（不启动 TUI）
       --list-rc         打印解析出的 shell 定义后退出
       --export-env      安全导出工作空间 env.sh（不修改系统 rc 文件）
+      --export-fish     安全导出 Fish 格式的 env.fish 与 aliases.fish
       --export-aliases  安全导出工作空间 aliases.sh（不修改系统 rc 文件）
-      --profile <NAME>  配合 --export-env：导出指定 profile 而不改变已保存的选择
+      --profile <NAME>  配合 --export-env/--export-fish：导出指定 profile 而不改变已保存的选择
   -h, --help            显示帮助
   -V, --version         显示版本
 
@@ -64,6 +66,7 @@ fn main() -> anyhow::Result<()> {
     let mut list = false;
     let mut list_rc = false;
     let mut export_env = false;
+    let mut export_fish = false;
     let mut export_aliases = false;
     let mut profile: Option<String> = None;
 
@@ -95,6 +98,7 @@ fn main() -> anyhow::Result<()> {
             "--list" => list = true,
             "--list-rc" => list_rc = true,
             "--export-env" => export_env = true,
+            "--export-fish" => export_fish = true,
             "--export-aliases" => export_aliases = true,
             other => {
                 eprintln!("未知参数: {other}\n\n{HELP}\n{}", cli::subcommand_help());
@@ -154,6 +158,26 @@ fn main() -> anyhow::Result<()> {
         println!(
             "如需在 shell 中生效，可手动将以下内容加入 ~/.zshrc 或 ~/.bashrc:\n  source {}",
             launch::shell_quote(&out.display().to_string())
+        );
+        return Ok(());
+    }
+
+    if export_fish {
+        let app = app::App::new(script_dir, cwd)?;
+        let env_out = ops::export_env_fish_with_profile(
+            &app.data,
+            &app.workspace,
+            &app.script_dir,
+            &app.entries,
+            profile.as_deref(),
+        )?;
+        let al_out = assets::aliases::export_aliases_fish(&app.data, &app.workspace)?;
+        println!("已生成: {}", env_out.display());
+        println!("已生成: {}", al_out.display());
+        println!(
+            "如需在 Fish 中生效，可加入 ~/.config/fish/config.fish:\n  source {}\n  source {}",
+            launch::shell_quote(&env_out.display().to_string()),
+            launch::shell_quote(&al_out.display().to_string())
         );
         return Ok(());
     }

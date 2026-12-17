@@ -354,3 +354,79 @@ fn legacy_v1_store_is_migrated_and_preserved_via_cli() {
     let list = h.ok(&h.workdir_a, &["backup", "list"]);
     assert!(list.contains("legacy"));
 }
+
+#[test]
+fn profile_diff_init_doctor_fish_secret_and_plugin_work_end_to_end() {
+    let h = Harness::new("v110-features");
+
+    // Profile diff + secret masking
+    h.ok(
+        &h.workdir_a,
+        &["env", "add", "HOST", "localhost", "--profile", "dev"],
+    );
+    h.ok(
+        &h.workdir_a,
+        &["env", "add", "HOST", "prod.local", "--profile", "prod"],
+    );
+    h.ok(
+        &h.workdir_a,
+        &[
+            "env",
+            "add",
+            "API_KEY",
+            "secret-val",
+            "--profile",
+            "prod",
+            "--secret",
+        ],
+    );
+    let diff = h.ok(&h.workdir_a, &["profile", "diff", "dev", "prod"]);
+    assert!(diff.contains("~ HOST: localhost -> prod.local"));
+    assert!(diff.contains("+ API_KEY=••••••••"));
+    assert!(!diff.contains("secret-val"));
+
+    // Profile status & shell loader init (bash/zsh + fish)
+    let status = h.ok(&h.workdir_a, &["profile", "status"]);
+    assert!(status.contains("目标 Profile"));
+    h.ok(&h.workdir_a, &["profile", "init"]);
+    assert!(h.workspace.join("init.sh").is_file());
+    assert!(h.workspace.join("init.fish").is_file());
+
+    // Fish alias + --export-fish
+    h.ok(
+        &h.workdir_a,
+        &["alias", "add", "fll", "ls -la", "--shell", "fish"],
+    );
+    h.ok(&h.workdir_a, &["--export-fish"]);
+    let afish = std::fs::read_to_string(h.workspace.join("aliases.fish")).unwrap();
+    assert!(afish.contains("alias fll 'ls -la'"));
+
+    // Unified doctor across assets
+    let doc = h.ok(&h.workdir_a, &["doctor", "--update"]);
+    assert!(doc.contains("健康检查完成"));
+
+    // Keyring status (must never crash even in headless CI)
+    let sec = h.ok(&h.workdir_a, &["secret", "status"]);
+    assert!(sec.contains("系统密钥环后端"));
+
+    // Workspace plugin discovery & execution
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let plug = h.workspace.join("plugins/shshelf-echo-ws");
+        std::fs::create_dir_all(plug.parent().unwrap()).unwrap();
+        std::fs::write(
+            &plug,
+            "#!/bin/sh\necho PLUGIN_WS=$SHSHELF_WORKSPACE ARG=$1\n",
+        )
+        .unwrap();
+        let mut perm = std::fs::metadata(&plug).unwrap().permissions();
+        perm.set_mode(0o755);
+        std::fs::set_permissions(&plug, perm).unwrap();
+
+        let plist = h.ok(&h.workdir_a, &["plugin", "list"]);
+        assert!(plist.contains("echo-ws"));
+        let prun = h.ok(&h.workdir_a, &["plugin", "run", "echo-ws", "hello"]);
+        assert!(prun.contains("ARG=hello"));
+    }
+}

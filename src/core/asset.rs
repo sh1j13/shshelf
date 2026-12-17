@@ -97,8 +97,9 @@ pub fn normalize_alias_shell(shell: &str) -> Result<String, String> {
         "" | "sh" | "all" | "any" => Ok(String::new()),
         "bash" => Ok("bash".to_string()),
         "zsh" => Ok("zsh".to_string()),
+        "fish" => Ok("fish".to_string()),
         other => Err(format!(
-            "不支持的 shell 类型: {other}（可选: sh, bash, zsh）"
+            "不支持的 shell 类型: {other}（可选: sh, bash, zsh, fish）"
         )),
     }
 }

@@ -10,8 +10,11 @@ use anyhow::Context;
 
 use crate::assets::{aliases, commands, compose, environment, scripts};
 use crate::core::asset::{AssetData, AssetId, AssetType};
+use crate::core::health;
+use crate::core::keyring;
 use crate::core::query::AssetFilter;
 use crate::launch::shell_quote;
+use crate::plugins;
 use crate::storage::Workspace;
 use crate::storage::backup;
 use crate::storage::index;
@@ -24,9 +27,13 @@ const SUBCOMMAND_HELP: &str = "\
   script    import|edit|rm                  托管脚本导入、编辑与删除
   command   sync|check                      索引 PATH 命令、版本与可用性检查
   env       add|set|rm|list                 托管环境变量 CRUD（支持敏感标记与启停）
-  alias     add|set|rm|list|export          托管别名 CRUD 与 aliases.sh 导出
+  alias     add|set|rm|list|export          托管别名 CRUD 与 aliases.sh / aliases.fish 导出
   compose   import|services|up|stop|restart|ps|logs|rm
                                             Docker Compose 项目导入、服务查看与执行
+  profile   status|diff|init                Profile 目标/已加载状态、差异比较与 Shell 加载器
+  doctor    [--update]                      五类资产统一健康检查
+  secret    status|set|get|rm               系统密钥环凭据管理（secret-tool / security）
+  plugin    list|run                        发现与执行 shshelf-* 插件
   workspace status|reindex                  查看全局工作空间状态与重建资产索引
   backup    create|list|preview|restore     手动备份、备份列表、恢复预览与安全恢复
 ";
@@ -39,7 +46,18 @@ pub fn subcommand_help() -> &'static str {
 pub fn is_subcommand(arg: &str) -> bool {
     matches!(
         arg,
-        "asset" | "script" | "command" | "env" | "alias" | "compose" | "workspace" | "backup"
+        "asset"
+            | "script"
+            | "command"
+            | "env"
+            | "alias"
+            | "compose"
+            | "profile"
+            | "doctor"
+            | "secret"
+            | "plugin"
+            | "workspace"
+            | "backup"
     )
 }
 
@@ -59,6 +77,10 @@ pub fn dispatch_in(workspace: &Workspace, cmd: &str, args: &[String]) -> anyhow:
         "env" => cmd_env(workspace, args),
         "alias" => cmd_alias(workspace, args),
         "compose" => cmd_compose(workspace, args),
+        "profile" => cmd_profile(workspace, args),
+        "doctor" => cmd_doctor(workspace, args),
+        "secret" => cmd_secret(args),
+        "plugin" => cmd_plugin(workspace, args),
         "workspace" => cmd_workspace(workspace, args),
         "backup" => cmd_backup(workspace, args),
         other => anyhow::bail!("未知子命令: {other}\n\n{SUBCOMMAND_HELP}"),
@@ -760,12 +782,22 @@ fn cmd_alias(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
             Ok(())
         }
         "export" => {
-            let out = aliases::export_aliases_sh(&data, workspace)?;
-            println!("已生成: {}", out.display());
-            println!(
-                "如需在 shell 中生效，可手动将以下内容加入 ~/.zshrc 或 ~/.bashrc:\n  source {}",
-                shell_quote(&out.display().to_string())
-            );
+            let fish = rest.iter().any(|a| a == "--fish");
+            if fish {
+                let out = aliases::export_aliases_fish(&data, workspace)?;
+                println!("已生成: {}", out.display());
+                println!(
+                    "如需在 Fish 中生效，可加入 ~/.config/fish/config.fish:\n  source {}",
+                    shell_quote(&out.display().to_string())
+                );
+            } else {
+                let out = aliases::export_aliases_sh(&data, workspace)?;
+                println!("已生成: {}", out.display());
+                println!(
+                    "如需在 shell 中生效，可手动将以下内容加入 ~/.zshrc 或 ~/.bashrc:\n  source {}",
+                    shell_quote(&out.display().to_string())
+                );
+            }
             Ok(())
         }
         other => anyhow::bail!("未知 alias 子命令: {other}"),
@@ -1046,6 +1078,232 @@ fn cmd_backup(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
             Ok(())
         }
         other => anyhow::bail!("未知 backup 子命令: {other}"),
+    }
+}
+
+fn cmd_profile(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("status");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!(
+                "用法:\n  shshelf profile status\n  shshelf profile diff <p1> <p2> [--reveal]\n  shshelf profile init"
+            );
+            Ok(())
+        }
+        "status" => {
+            let (_, data) = load_repo(workspace)?;
+            let st = environment::profile_sync_status(&data);
+            println!(
+                "目标 Profile（工作空间保存）: {}",
+                st.target.as_deref().unwrap_or("（未激活）")
+            );
+            println!(
+                "当前终端已加载 Profile:       {}",
+                st.loaded.as_deref().unwrap_or("（未加载）")
+            );
+            if st.in_sync() {
+                println!("状态: 一致");
+            } else {
+                println!(
+                    "状态: 不一致 — 请在当前终端执行 `source {}`（或 `shshelf-reload`）同步",
+                    workspace.init_sh_file().display()
+                );
+            }
+            Ok(())
+        }
+        "diff" => {
+            let left = rest
+                .first()
+                .context("用法: shshelf profile diff <p1> <p2> [--reveal]")?;
+            let right = rest
+                .get(1)
+                .context("用法: shshelf profile diff <p1> <p2> [--reveal]")?;
+            let reveal = rest.iter().any(|a| a == "--reveal");
+            let (_, data) = load_repo(workspace)?;
+            let diff = environment::diff_profiles(&data, left, right);
+            if diff.items.is_empty() {
+                println!("两个 profile 均无有效变量。");
+                return Ok(());
+            }
+            println!("对比 profile: {}  vs  {}", diff.left_name, diff.right_name);
+            for (key, kind) in &diff.items {
+                match kind {
+                    environment::DiffKind::OnlyLeft(v) => {
+                        let shown = crate::core::secret::mask_if_secret(&v.value, v.secret, reveal);
+                        println!("  - {key}={shown}  (仅 {})", diff.left_name);
+                    }
+                    environment::DiffKind::OnlyRight(v) => {
+                        let shown = crate::core::secret::mask_if_secret(&v.value, v.secret, reveal);
+                        println!("  + {key}={shown}  (仅 {})", diff.right_name);
+                    }
+                    environment::DiffKind::Changed {
+                        left: lv,
+                        right: rv,
+                    } => {
+                        let ls = crate::core::secret::mask_if_secret(&lv.value, lv.secret, reveal);
+                        let rs = crate::core::secret::mask_if_secret(&rv.value, rv.secret, reveal);
+                        println!("  ~ {key}: {ls} -> {rs}");
+                    }
+                    environment::DiffKind::Unchanged(v) => {
+                        let shown = crate::core::secret::mask_if_secret(&v.value, v.secret, reveal);
+                        println!("    {key}={shown}");
+                    }
+                }
+            }
+            Ok(())
+        }
+        "init" => {
+            let (init_sh, init_fish) = crate::ops::export_shell_init(workspace)?;
+            println!("已生成 bash/zsh 加载器: {}", init_sh.display());
+            println!("已生成 Fish 加载器:     {}", init_fish.display());
+            println!(
+                "在 ~/.zshrc 或 ~/.bashrc 中添加:\n  source {}",
+                shell_quote(&init_sh.display().to_string())
+            );
+            println!(
+                "在 ~/.config/fish/config.fish 中添加:\n  source {}",
+                shell_quote(&init_fish.display().to_string())
+            );
+            Ok(())
+        }
+        other => anyhow::bail!("未知 profile 子命令: {other}"),
+    }
+}
+
+fn cmd_doctor(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("用法:\n  shshelf doctor [--update]");
+        return Ok(());
+    }
+    let update = args.iter().any(|a| a == "--update");
+    let (repo, mut data) = load_repo(workspace)?;
+    let exists = |name: &str| crate::model::command_exists(name);
+    let report = health::run_doctor(&mut data, &exists, update);
+    if update {
+        repo.save(workspace, &data)?;
+    }
+
+    println!(
+        "健康检查完成: 共 {} 项 — 可用 {} / 警告 {} / 不可用 {}",
+        report.total, report.ready, report.warnings, report.unavailable
+    );
+    for item in &report.items {
+        if !item.issues.is_empty() {
+            println!(
+                "  [{}] {:<8} {} -> {}",
+                item.status.label(),
+                item.asset_type.tag(),
+                item.name,
+                item.issues.join("; ")
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_secret(args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("status");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+    let backend = keyring::detect_backend();
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!(
+                "用法:\n  shshelf secret status\n  shshelf secret set <key> <value> [--profile <p>]\n  shshelf secret get <key> [--profile <p>]\n  shshelf secret rm <key> [--profile <p>]"
+            );
+            Ok(())
+        }
+        "status" => {
+            println!("系统密钥环后端: {}", backend.label());
+            Ok(())
+        }
+        "set" => {
+            let key = rest
+                .first()
+                .context("用法: shshelf secret set <key> <value>")?;
+            let value = rest
+                .get(1)
+                .context("用法: shshelf secret set <key> <value>")?;
+            let profile = parse_profile_flag(&rest[2..])?;
+            keyring::store_secret(backend, &profile, key, value)?;
+            println!("已存入系统密钥环: {}:{}", profile, key);
+            Ok(())
+        }
+        "get" => {
+            let key = rest
+                .first()
+                .context("用法: shshelf secret get <key> [--profile <p>]")?;
+            let profile = parse_profile_flag(&rest[1..])?;
+            let value = keyring::get_secret(backend, &profile, key)?;
+            println!("{value}");
+            Ok(())
+        }
+        "rm" => {
+            let key = rest
+                .first()
+                .context("用法: shshelf secret rm <key> [--profile <p>]")?;
+            let profile = parse_profile_flag(&rest[1..])?;
+            keyring::delete_secret(backend, &profile, key)?;
+            println!("已从系统密钥环删除: {}:{}", profile, key);
+            Ok(())
+        }
+        other => anyhow::bail!("未知 secret 子命令: {other}"),
+    }
+}
+
+fn parse_profile_flag(rest: &[String]) -> anyhow::Result<String> {
+    let mut profile = environment::DEFAULT_PROFILE.to_string();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_str() {
+            "--profile" | "-p" => {
+                profile = rest.get(i + 1).context("--profile 需要参数")?.clone();
+                i += 2;
+            }
+            other => anyhow::bail!("未知参数: {other}"),
+        }
+    }
+    Ok(profile)
+}
+
+fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("list");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!("用法:\n  shshelf plugin list\n  shshelf plugin run <name> [args...]");
+            Ok(())
+        }
+        "list" => {
+            let list = plugins::list_plugins(workspace);
+            if list.is_empty() {
+                println!(
+                    "（未发现插件 — 可将可执行文件 shshelf-<name> 放入 {}）",
+                    workspace.plugins_dir().display()
+                );
+                return Ok(());
+            }
+            println!("{:<18} {:<10} PATH", "PLUGIN", "SOURCE");
+            for p in list {
+                println!("{:<18} {:<10} {}", p.name, p.source, p.path.display());
+            }
+            Ok(())
+        }
+        "run" => {
+            let name = rest
+                .first()
+                .context("用法: shshelf plugin run <name> [args...]")?;
+            let extra = if rest.len() > 1 { &rest[1..] } else { &[] };
+            let code = plugins::run_plugin(workspace, name, extra)?;
+            if code != 0 {
+                anyhow::bail!("插件 '{name}' 退出码: {code}");
+            }
+            Ok(())
+        }
+        other => anyhow::bail!("未知 plugin 子命令: {other}"),
     }
 }
 
