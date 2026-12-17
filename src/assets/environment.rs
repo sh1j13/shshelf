@@ -248,6 +248,106 @@ pub fn diff_profiles(data: &WorkspaceData, left: &str, right: &str) -> ProfileDi
     }
 }
 
+/// Result of validating a profile's consistency and variable references.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileCheckReport {
+    pub profile: String,
+    pub var_count: usize,
+    pub secret_ref_count: usize,
+    pub errors: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+impl ProfileCheckReport {
+    pub fn is_ok(&self) -> bool {
+        self.errors.is_empty()
+    }
+}
+
+/// Validate a profile's existence, variable key syntax, duplicate keys, and
+/// `secret://` reference formatting without ever printing secret values.
+pub fn check_profile_consistency(
+    data: &WorkspaceData,
+    profile: Option<&str>,
+) -> ProfileCheckReport {
+    let target = profile
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| data.active_profile.clone())
+        .unwrap_or_else(|| DEFAULT_PROFILE.to_string());
+
+    let mut report = ProfileCheckReport {
+        profile: target.clone(),
+        ..Default::default()
+    };
+
+    let has_profile_entry = data.profiles.iter().any(|p| p.name == target);
+    let env_assets = list_envs(data, Some(&target));
+
+    if !has_profile_entry && env_assets.is_empty() {
+        report
+            .errors
+            .push(format!("Profile '{target}' 不存在或未包含任何环境变量"));
+        return report;
+    }
+
+    let mut seen_keys = std::collections::BTreeSet::new();
+    if let Some(p) = data.profiles.iter().find(|p| p.name == target) {
+        for v in &p.vars {
+            report.var_count += 1;
+            if !crate::model::is_valid_env_key(&v.key) {
+                report.errors.push(format!("无效的变量名: {}", v.key));
+            }
+            if !seen_keys.insert(v.key.clone()) {
+                report.warnings.push(format!("存在重复定义的变量: {}", v.key));
+            }
+            if v.value.trim().starts_with("secret://") {
+                report.secret_ref_count += 1;
+                if crate::core::secret::parse_secret_ref(&v.value, &target).is_none() {
+                    report
+                        .errors
+                        .push(format!("变量 {} 的 secret:// 引用格式非法", v.key));
+                }
+            }
+        }
+    }
+
+    for a in env_assets {
+        if let AssetData::Environment(e) = &a.data {
+            report.var_count += 1;
+            if !crate::model::is_valid_env_key(&e.key) {
+                report.errors.push(format!("无效的变量名: {}", e.key));
+            }
+            if !seen_keys.insert(e.key.clone()) {
+                report.warnings.push(format!(
+                    "变量 {} 同时存在于 Profile 与托管环境变量资产中（托管资产优先）",
+                    e.key
+                ));
+            }
+            if e.value.trim().starts_with("secret://") {
+                report.secret_ref_count += 1;
+                if crate::core::secret::parse_secret_ref(&e.value, &target).is_none() {
+                    report
+                        .errors
+                        .push(format!("变量 {} 的 secret:// 引用格式非法", e.key));
+                }
+            }
+        }
+    }
+
+    let sync = profile_sync_status(data);
+    if sync.target.as_deref() == Some(target.as_str()) && !sync.in_sync() {
+        report.warnings.push(format!(
+            "当前终端已加载 Profile ({}) 与目标 Profile ({}) 不一致，请执行 shshelf-reload",
+            sync.loaded.as_deref().unwrap_or("未加载"),
+            target
+        ));
+    }
+
+    report
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,5 +430,32 @@ mod tests {
         assert!(matches!(diff.items[1], (ref k, DiffKind::Changed { .. }) if k == "HOST"));
         assert!(matches!(diff.items[2], (ref k, DiffKind::Unchanged(_)) if k == "PORT"));
         assert!(matches!(diff.items[3], (ref k, DiffKind::OnlyRight(_)) if k == "TOKEN"));
+    }
+
+    #[test]
+    fn profile_consistency_check_validates_existence_and_secret_refs() {
+        let mut data = WorkspaceData::new();
+        let missing = check_profile_consistency(&data, Some("nonexistent"));
+        assert!(!missing.is_ok());
+
+        create_env(
+            &mut data,
+            Some("prod"),
+            "API_KEY",
+            "secret://prod:API_KEY",
+            "",
+            true,
+            true,
+        )
+        .unwrap();
+        let ok = check_profile_consistency(&data, Some("prod"));
+        assert!(ok.is_ok());
+        assert_eq!(ok.var_count, 1);
+        assert_eq!(ok.secret_ref_count, 1);
+
+        create_env(&mut data, Some("prod"), "BAD_SEC", "secret://", "", true, true).unwrap();
+        let bad = check_profile_consistency(&data, Some("prod"));
+        assert!(!bad.is_ok());
+        assert!(bad.errors.iter().any(|e| e.contains("BAD_SEC")));
     }
 }

@@ -1299,8 +1299,32 @@ fn cmd_profile(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
     match sub {
         "-h" | "--help" | "help" => {
             println!(
-                "用法:\n  shshelf profile status\n  shshelf profile diff <p1> <p2> [--reveal]\n  shshelf profile init"
+                "用法:\n  shshelf profile status\n  shshelf profile check [<profile>]\n  shshelf profile diff <p1> <p2> [--reveal]\n  shshelf profile init\n\n示例:\n  shshelf profile check prod\n  shshelf profile diff dev prod\n  shshelf profile init"
             );
+            Ok(())
+        }
+        "check" => {
+            let (_, data) = load_repo(workspace)?;
+            let target = rest.first().map(String::as_str);
+            let report = environment::check_profile_consistency(&data, target);
+            println!(
+                "Profile 一致性检查: {}（共 {} 项变量，{} 项 secret:// 引用）",
+                report.profile, report.var_count, report.secret_ref_count
+            );
+            for w in &report.warnings {
+                println!("  [WARN] {w}");
+            }
+            for e in &report.errors {
+                println!("  [FAIL] {e}");
+            }
+            if !report.is_ok() {
+                anyhow::bail!(
+                    "Profile '{}' 检查发现 {} 项错误",
+                    report.profile,
+                    report.errors.len()
+                );
+            }
+            println!("  [PASS] Profile 配置一致且无格式错误");
             Ok(())
         }
         "status" => {
