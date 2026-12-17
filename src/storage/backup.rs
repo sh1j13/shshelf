@@ -531,4 +531,41 @@ mod tests {
         let idx = crate::storage::index::load_index(&ws.0).unwrap().unwrap();
         assert_eq!(idx.total_assets, 1);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_into_readonly_store_preserves_existing_data() {
+        use std::os::unix::fs::PermissionsExt;
+        let ws = TempWs::new("ro-restore");
+        let repo = JsonRepository::new();
+
+        let mut data = WorkspaceData::new();
+        data.create_asset(alias_asset("gs", "git status")).unwrap();
+        repo.save(&ws.0, &data).unwrap();
+        let snap = create_backup(&ws.0, "v1").unwrap();
+
+        data.create_asset(alias_asset("ll", "ls -la")).unwrap();
+        repo.save(&ws.0, &data).unwrap();
+
+        // Make store/ read-only so writing the restored snapshot fails.
+        let store_dir = ws.0.store_dir();
+        std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let res = restore_backup(&ws.0, &snap.id);
+        std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(res.is_err(), "restore into 0500 store must fail");
+            let intact = repo.load(&ws.0).unwrap();
+            assert_eq!(intact.assets.len(), 2);
+            assert!(intact.asset(&AssetId::alias("sh", "gs")).is_some());
+            assert!(intact.asset(&AssetId::alias("sh", "ll")).is_some());
+            // Ensure no leftover temporary files remain in store/.
+            let names: Vec<String> = std::fs::read_dir(&store_dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(names.iter().all(|n| !n.starts_with(".tmp-")));
+        }
+    }
 }
