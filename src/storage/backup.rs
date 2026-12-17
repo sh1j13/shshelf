@@ -266,6 +266,19 @@ fn locate_backup_data_file(dir: &Path) -> Option<PathBuf> {
             return Some(p);
         }
     }
+    // Fall back to any other `.json` file (e.g. custom legacy store filename),
+    // skipping our own manifest.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension().and_then(|e| e.to_str()) == Some("json")
+                && p.file_name().and_then(|n| n.to_str()) != Some(MANIFEST_NAME)
+            {
+                return Some(p);
+            }
+        }
+    }
     None
 }
 

@@ -1,21 +1,23 @@
 # shshelf
 
-> A terminal shelf for the scripts and environment variables you forgot you had.
+> Your personal developer environment manager in the terminal — scripts, commands, environment variables, shell aliases, and Docker Compose projects in one place.
 
-`shshelf` is a Rust TUI that keeps every script, symlink and `export` line you
-have accumulated in one place — with notes, tags, health checks, run history and
-switchable environment profiles — and **never writes outside the project
-directory**.
+`shshelf` is a Rust TUI + CLI that keeps your scripts, `$PATH` commands,
+environment variables, shell aliases, and Docker Compose projects organized in
+a single global workspace — with notes, tags, categories, health checks, run
+history, switchable profiles, and backup/restore — while **never touching
+`~/.zshrc` or `~/.bashrc`**.
 
-终端里的脚本与环境变量管理器。散落在 `~/.local/bin`、`~/go/bin`、项目目录里的脚本，
-`~/.zshrc` 里堆着的 `export PATH` 和 `alias`，过两个月自己都忘了有哪些、加没加 PATH、
-在哪一行、怎么启动。shshelf 把它们放到一个 yazi 风格的三栏界面里统一管理。
+终端里的个人开发者环境管理器。散落在 `~/.local/bin`、`~/go/bin`、项目目录里的脚本，
+`~/.zshrc` 里堆着的 `export` 和 `alias`，以及常用的 Docker Compose 项目，
+shshelf 通过统一的全局工作空间、yazi 风格三栏 TUI 与完整 CLI 子命令集中管理。
 
-- **只读系统配置**：`~/.zshrc`、`~/.bashrc` 等只解析不修改，由 `src/safety.rs` 的
-  `Guard` 强制保证，所有写入限定在项目内的 `.shshelf/` 目录。
+- **五类核心资产**：托管脚本（Scripts）、索引命令（Commands）、环境变量（Environment）、Shell 别名（Aliases）与 Docker Compose 项目。
+- **全局工作空间**：默认位于项目同级的 `../shshelf-workspace`（`$SHSHELF_WORKSPACE` 可覆盖），在任意目录启动均访问同一份数据。
+- **只读系统配置与安全边界**：`~/.zshrc`、`~/.bashrc` 只读不写；所有写入均经 `src/safety.rs` 的多根 `Guard` 校验，状态文件与导出脚本在 Unix 下采用 `0600` 权限原子写入。
 - **脚本健康检查**：缺执行权限、解释器不在 PATH、`# deps:` 声明的依赖缺失，一眼看到，`X` 一键修复。
-- **环境 Profiles**：`dev` / `prod` 整套变量一键切换，导出成可 `source` 的 `env.sh`。
-- **回收站**：删除脚本先进 `.shshelf/trash/`，可恢复，不直接 `rm`。
+- **环境 Profiles 与 Shell 集成**：`dev` / `prod` 整套变量一键切换，导出可 `source` 的 `env.sh` 与独立的 `aliases.sh`。
+- **备份与回收站**：支持手动快照、备份列表、恢复差异预览与恢复前自动 `pre-restore` 保护备份；删除脚本先进工作空间 `trash/`，可恢复。
 
 ## 目录
 
@@ -33,14 +35,14 @@ directory**.
 
 | | |
 |---|---|
-| **三栏 TUI** | 列表 / 预览 / 元数据，`h` `l` 切换焦点，与 yazi 同款手感 |
-| **脚本清单** | 扫描项目 `scripts/`、`$PATH` 中的用户目录、rc 文件里的 `export` 和 `alias` |
-| **备注与标签** | 从脚本首行 `#` 注释自动提取备注，可编辑、打标签 |
-| **健康检查** | 执行权限、shebang 解释器、`# deps:` 声明的外部命令 |
-| **运行** | tmux 新窗口或前台运行；`R` 带参数，历史参数可复用 |
-| **运行记录** | 上次运行时间、耗时、退出码；失败在列表里标红 |
+| **三栏 TUI** | 列表 / 预览 / 元数据，`h` `l` 切换焦点，与 yazi 同款手感，窄终端安全 |
+| **五类统一资产** | Scripts（托管）、Commands（索引）、Environment（托管+敏感脱敏）、Aliases（托管+`aliases.sh`）、Docker Compose（目录导入+服务解析+`up/stop/restart/ps/logs`） |
+| **备注、分类与标签** | 从脚本首行 `#` 注释自动提取备注，支持分类、多标签与收藏 |
+| **健康检查** | 执行权限、shebang 解释器、`# deps:` 声明的外部命令、命令可用性与版本探测 |
+| **运行与记录** | tmux 新窗口或前台运行；`R` 带参数并记住历史；记录耗时与退出码 |
 | **模糊搜索** | `dbd` 匹配 `db-dump.sh`；`@no-path` `@warn` `@fav` 结构化过滤；`#标签` 过滤 |
-| **环境 Profiles** | `dev` / `prod` 整套变量切换，导出 `env.sh` |
+| **环境与别名导出** | `env.sh`（Profiles + 托管变量 + `bin/` 软链农场）与独立 `aliases.sh`（支持 `sh`/`bash`/`zsh`） |
+| **备份与恢复** | 手动快照、备份列表、恢复预览校验、恢复前自动 `pre-restore` 备份、旧版自动迁移 |
 | **回收站** | 软删除、恢复、永久删除，30 天自动清理 |
 | **无字体依赖** | 默认通用 Unicode 图标，不装 Nerd Font 也不乱码 |
 
@@ -200,18 +202,20 @@ tmux 后台运行时无法观察退出码，记为"▶ 运行中"而不是谎报
 
 ## 安全边界
 
-**shshelf 不会修改项目目录之外的任何文件。**
+**shshelf 不会修改工作空间与项目目录之外的任何文件。**
 
 - `~/.zshrc`、`~/.bashrc`、`.bash_profile`、`.profile` 只被**读取解析**，从不写入。
-- 所有状态（备注、标签、启动命令、每个脚本的环境变量、profiles、回收站）存在**工作空间**里：
-  默认是项目同级的 `shshelf-workspace/`（可用 `$SHSHELF_WORKSPACE` 覆盖），
-  因此换目录启动也能看到同一份数据。
-- 导出的 shell 片段只写入工作空间的 `env.sh`，是否 `source` 完全由你决定。
+- 所有状态（`store/assets.json`、`store/index.json`、托管脚本与 Compose 项目、回收站、备份）
+  存在**全局工作空间**里：默认是项目同级的 `../shshelf-workspace/`（可用 `$SHSHELF_WORKSPACE` 覆盖），
+  因此换目录启动也能访问同一份数据。
+- 导出的 shell 片段分别写入工作空间的 `env.sh` 与 `aliases.sh`，是否 `source` 完全由你决定。
+- 敏感信息保护：`assets.json`、`index.json`、`env.sh`、`aliases.sh` 与备份文件在 Unix 下均以 `0600` 权限原子写入；
+  标记为敏感的变量在 TUI 和 CLI 列表中默认隐藏显示为 `••••••••`（`env list --reveal` 可显式查看）。
+  > **注意**：隐藏显示与 `0600` 文件权限仅用于降低本地暴露风险，**不等于加密存储**；系统密钥环集成计划在后续版本中提供。
 - 在外部编辑器打开项目外文件时（按 `o`），会先弹出确认框。
-- 这条约束由 `src/safety.rs` 的 `Guard` 强制执行：所有写入都必须经过
-  `Guard::write` / `write_atomic` / `symlink` / `create_dir` / `remove` / `rename` / `copy`。
-  `Guard` 允许多个根（工作空间 + 项目目录），路径解析后不落在任何一个根内就拒绝。
-  对相对路径的 `..` 逃逸也有词法规范化兜底（见 `lexical_normalize`）。
+- 这条约束由 `src/safety.rs` 的多根 `Guard` 强制执行：所有写入都必须经过
+  `Guard::write` / `write_atomic` / `write_atomic_private` / `symlink` / `create_dir` / `remove` / `rename` / `copy` / `remove_tree`。
+  路径经符号链接解析与词法规范化（`..` 防逃逸）后，不落在允许根目录内即拒绝。
 
 ## 配置
 
@@ -227,15 +231,28 @@ tmux 后台运行时无法观察退出码，记为"▶ 运行中"而不是谎报
 
 ```
 shshelf [选项]
+shshelf <子命令> [参数...]
 
+选项:
   -s, --scripts <DIR>   额外扫描的脚本目录（默认项目内 scripts/）
   -C, --cwd <DIR>       运行脚本时的工作目录（默认当前目录）
       --list            列出发现的条目后退出
       --list-rc         打印解析出的 shell 定义后退出
       --export-env      生成工作空间的 env.sh
+      --export-aliases  生成工作空间的 aliases.sh
       --profile <NAME>  配合 --export-env：导出指定 profile（不改保存的选择）
   -h, --help            显示帮助
   -V, --version         显示版本
+
+子命令:
+  asset     list|show|tag|category|fav|rm             统一管理五类资产
+  script    import|edit|rm                            导入/编辑/删除托管脚本
+  command   sync|check                                索引 PATH 命令与可用性检查
+  env       add|set|rm|list                           环境变量 CRUD（支持 --secret 与启停）
+  alias     add|set|rm|list|export                    别名 CRUD 与 aliases.sh 导出
+  compose   import|services|up|stop|restart|ps|logs|rm Docker Compose 项目管理与执行
+  workspace status|reindex                            工作空间概览与索引重建
+  backup    create|list|preview|restore               手动备份、列表、预览与恢复
 ```
 
 ### 环境 Profiles
@@ -260,7 +277,7 @@ shshelf [选项]
 
 ### 回收站
 
-删除脚本按 `D`，文件会移到 `.shshelf/trash/<id>/` 而不是直接消失，
+删除脚本按 `D`，文件会移到工作空间的 `trash/<id>/` 而不是直接消失，
 `T` 打开面板可以 `Enter` 恢复、`d` 永久删除（会二次确认）。
 
 只有项目 `scripts/` 下的文件能删除——PATH 里的系统二进制和符号链接不在
@@ -285,17 +302,21 @@ shshelf 的管理范围内，按 `D` 会直接拒绝。恢复时如果原路径�
 
 ```
 src/
-├── main.rs     # 参数解析、CLI 子命令
+├── main.rs     # 参数解析与入口分发
+├── cli.rs      # 统一资产管理与工作空间 CLI 子命令
 ├── app.rs      # 应用状态、筛选、导航、profiles、回收站动作
-├── ui.rs       # 渲染（三栏 + 弹窗 + profiles/回收站面板）
-├── event.rs    # 键盘事件、动作分发
+├── ui.rs       # 纯只读 TUI 渲染（三栏 + 弹窗 + profiles/回收站面板）
+├── event.rs    # 键盘事件、动作分发与终端挂起/恢复
 ├── model.rs    # 条目模型、扫描、健康检查、模糊匹配
 ├── rcfile.rs   # shell rc 文件只读解析
 ├── launch.rs   # tmux / 前台执行 / 编辑器
-├── store.rs    # 元数据持久化、env.sh 导出、profiles、回收站
-├── core/       # 统一资产模型（Asset / AssetType / AssetData）
-├── storage/    # 工作空间、JSON 仓库、schema 迁移
-└── safety.rs   # 写入边界（Guard，多根）
+├── ops.rs      # env.sh 与 bin/ 软链农场导出、回收站文件操作
+├── core/       # 统一资产模型（asset）、适配器（convert）、统一查询（query）、敏感脱敏（secret）
+├── assets/     # 五类资产管理（scripts / commands / environment / aliases / compose）
+├── storage/    # 全局工作空间（workspace）、JSON 仓库（repository）、索引（index）、备份恢复（backup）、迁移（migration）
+└── safety.rs   # 写入边界（多根 Guard + 0600 原子私有写入）
+tests/
+└── integration_cli.rs  # 端到端二进制与 bash/zsh Shell 集成测试
 ```
 
 ## 贡献

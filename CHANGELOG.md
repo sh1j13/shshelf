@@ -4,6 +4,19 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - 2026-12-17
+
+首个正式版本（M3 里程碑）：五类核心资产统一管理、全局工作空间、备份与安全恢复、三栏 TUI 与完整 CLI、以及端到端集成测试。
+
+### Added
+
+- **端到端集成测试与多 Shell 实测**（Sprint 08）：新增 `tests/integration_cli.rs`，针对编译产物实测五类资产跨目录访问、`0600` 文件权限、备份预览与恢复、旧版 v1 `store.json` 迁移，以及真实 `bash` / `zsh` 加载 `env.sh` 与 `aliases.sh`。
+- **CI 增强**：`.github/workflows/ci.yml` 自动安装 `zsh`，在每次 PR / 推送时验证双 Shell 集成。
+
+### Changed
+
+- 全面校对并更新 `README.md` 与安装、CLI、安全边界、项目结构文档，与 `v1.0.0` 实现保持一致。
+
 ## [0.4.0] - 2026-12-17
 
 工作空间完善与 TUI 交互统一版本（M2 里程碑）。
