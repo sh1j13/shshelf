@@ -6,12 +6,36 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use yaml_rust2::{Yaml, YamlLoader};
+
 use crate::core::asset::{
     Asset, AssetData, AssetId, AssetStatus, AssetType, ComposeData, RunRecord,
 };
 use crate::core::query::AssetFilter;
 use crate::storage::Workspace;
 use crate::storage::repository::WorkspaceData;
+
+/// Structured internal representation of a parsed Docker Compose document,
+/// decoupled from the underlying YAML library (`yaml-rust2`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComposeProject {
+    pub services: Vec<ComposeService>,
+}
+
+/// Structured internal representation of a single Docker Compose service.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComposeService {
+    pub name: String,
+    pub image: Option<String>,
+    pub privileged: bool,
+    pub network_mode: Option<String>,
+    pub user: Option<String>,
+    pub read_only: bool,
+    pub cap_add: Vec<String>,
+    pub security_opt: Vec<String>,
+    pub volumes: Vec<String>,
+    pub environment: Vec<(String, Option<String>)>,
+}
 
 /// Standard Docker Compose filenames, in precedence order.
 pub const COMPOSE_FILENAMES: [&str; 4] = [
@@ -51,68 +75,174 @@ pub fn find_compose_files(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Parse top-level `services:` keys from a Docker Compose YAML file without
-/// pulling in a full YAML crate.
-///
-/// Recognizes the `services:` top-level mapping and collects its direct child
-/// keys based on the indentation of the first child entry.
-pub fn parse_services_from_yaml(content: &str) -> Vec<String> {
-    let mut in_services = false;
-    let mut child_indent: Option<usize> = None;
-    let mut services = BTreeSet::new();
+/// Parse a Docker Compose YAML document into our internal [`ComposeProject`]
+/// model using `yaml-rust2`, including YAML 1.2 anchors/aliases and `<<:` merge
+/// keys. Never modifies the original YAML content.
+pub fn parse_compose_project(content: &str) -> anyhow::Result<ComposeProject> {
+    let docs = YamlLoader::load_from_str(content)
+        .map_err(|e| anyhow::anyhow!("YAML 解析失败: {e}"))?;
+    let Some(doc) = docs.first() else {
+        return Ok(ComposeProject::default());
+    };
+    let Some(root_map) = doc.as_hash() else {
+        return Ok(ComposeProject::default());
+    };
+    let Some(services_val) = root_map.get(&Yaml::String("services".into())) else {
+        return Ok(ComposeProject::default());
+    };
+    let Some(services_map) = services_val.as_hash() else {
+        anyhow::bail!("Compose 配置中的 `services` 字段必须是映射（mapping）");
+    };
 
-    for raw_line in content.lines() {
-        let stripped = strip_yaml_comment(raw_line);
-        let trimmed = stripped.trim();
-        if trimmed.is_empty() || trimmed == "---" || trimmed == "..." {
+    let mut services = Vec::new();
+    for (k, v) in services_map {
+        let Some(name) = k.as_str() else {
+            continue;
+        };
+        if name.is_empty() || name == "<<" {
             continue;
         }
-        let indent = raw_line.chars().take_while(|c| *c == ' ').count();
-
-        if indent == 0 {
-            if let Some(rest) = trimmed.strip_prefix("services:") {
-                in_services = rest.trim().is_empty();
-                child_indent = None;
-            } else {
-                in_services = false;
-                child_indent = None;
-            }
-            continue;
-        }
-
-        if !in_services {
-            continue;
-        }
-
-        let target_indent = *child_indent.get_or_insert(indent);
-        if indent == target_indent {
-            if let Some((key_raw, _)) = trimmed.split_once(':') {
-                let key = key_raw.trim().trim_matches('"').trim_matches('\'');
-                if !key.is_empty() && !key.starts_with('-') && !key.starts_with("<<") {
-                    services.insert(key.to_string());
-                }
-            }
-        }
+        let merged = resolve_yaml_merge(v);
+        let svc = parse_service_node(name, &merged);
+        services.push(svc);
     }
-
-    services.into_iter().collect()
+    services.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(ComposeProject { services })
 }
 
-fn strip_yaml_comment(line: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let bytes = line.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            b'\'' if !in_double => in_single = !in_single,
-            b'"' if !in_single => in_double = !in_double,
-            b'#' if !in_single && !in_double && (i == 0 || bytes[i - 1].is_ascii_whitespace()) => {
-                return &line[..i];
+/// Expand YAML merge keys (`<<: *anchor` or `<<: [*a, *b]`) into a flat map
+/// where explicit keys on the child override merged keys.
+fn resolve_yaml_merge(node: &Yaml) -> yaml_rust2::yaml::Hash {
+    let mut out = yaml_rust2::yaml::Hash::new();
+    let Some(map) = node.as_hash() else {
+        return out;
+    };
+    let merge_key = Yaml::String("<<".into());
+    if let Some(merge_val) = map.get(&merge_key) {
+        match merge_val {
+            Yaml::Hash(_) => {
+                for (mk, mv) in resolve_yaml_merge(merge_val) {
+                    out.insert(mk, mv);
+                }
+            }
+            Yaml::Array(arr) => {
+                // Earlier items take precedence over later items in YAML merge lists.
+                for item in arr.iter().rev() {
+                    for (mk, mv) in resolve_yaml_merge(item) {
+                        out.insert(mk, mv);
+                    }
+                }
             }
             _ => {}
         }
     }
-    line
+    for (k, v) in map {
+        if k != &merge_key {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+fn yaml_scalar_to_string(v: &Yaml) -> Option<String> {
+    match v {
+        Yaml::String(s) => Some(s.clone()),
+        Yaml::Integer(n) => Some(n.to_string()),
+        Yaml::Real(r) => Some(r.clone()),
+        Yaml::Boolean(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn yaml_string_list(map: &yaml_rust2::yaml::Hash, key: &str) -> Vec<String> {
+    match map.get(&Yaml::String(key.into())) {
+        Some(Yaml::Array(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                Yaml::String(s) => Some(s.clone()),
+                Yaml::Hash(h) => {
+                    // Long-syntax volume `{ type: bind, source: /var/run/docker.sock, target: ... }`
+                    h.get(&Yaml::String("source".into()))
+                        .and_then(yaml_scalar_to_string)
+                        .map(|src| {
+                            let tgt = h
+                                .get(&Yaml::String("target".into()))
+                                .and_then(yaml_scalar_to_string)
+                                .unwrap_or_default();
+                            format!("{src}:{tgt}")
+                        })
+                }
+                other => yaml_scalar_to_string(other),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn parse_service_node(name: &str, map: &yaml_rust2::yaml::Hash) -> ComposeService {
+    let image = map
+        .get(&Yaml::String("image".into()))
+        .and_then(yaml_scalar_to_string);
+    let privileged = map
+        .get(&Yaml::String("privileged".into()))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let network_mode = map
+        .get(&Yaml::String("network_mode".into()))
+        .and_then(yaml_scalar_to_string);
+    let user = map
+        .get(&Yaml::String("user".into()))
+        .and_then(yaml_scalar_to_string);
+    let read_only = map
+        .get(&Yaml::String("read_only".into()))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let cap_add = yaml_string_list(map, "cap_add");
+    let security_opt = yaml_string_list(map, "security_opt");
+    let volumes = yaml_string_list(map, "volumes");
+
+    let mut environment = Vec::new();
+    match map.get(&Yaml::String("environment".into())) {
+        Some(Yaml::Hash(env_map)) => {
+            for (ek, ev) in env_map {
+                if let Some(k) = yaml_scalar_to_string(ek) {
+                    environment.push((k, yaml_scalar_to_string(ev)));
+                }
+            }
+        }
+        Some(Yaml::Array(env_list)) => {
+            for item in env_list {
+                if let Some(s) = yaml_scalar_to_string(item) {
+                    if let Some((k, v)) = s.split_once('=') {
+                        environment.push((k.trim().to_string(), Some(v.trim().to_string())));
+                    } else {
+                        environment.push((s.trim().to_string(), None));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    ComposeService {
+        name: name.to_string(),
+        image,
+        privileged,
+        network_mode,
+        user,
+        read_only,
+        cap_add,
+        security_opt,
+        volumes,
+        environment,
+    }
+}
+
+/// Parse top-level `services:` keys from a Docker Compose YAML file.
+pub fn parse_services_from_yaml(content: &str) -> Vec<String> {
+    parse_compose_project(content)
+        .map(|p| p.services.into_iter().map(|s| s.name).collect())
+        .unwrap_or_default()
 }
 
 /// Read all compose files in `dir` and return the deduplicated, sorted list of
@@ -411,18 +541,29 @@ pub fn detect_compose_binary() -> anyhow::Result<bool> {
 }
 
 /// Static risk severity detected in a Docker Compose configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// NOTE: These levels are advisory static rules, not a full container security audit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RiskLevel {
+    Info,
+    Warn,
     High,
-    Medium,
+    Critical,
 }
 
 impl RiskLevel {
     pub fn label(self) -> &'static str {
         match self {
-            RiskLevel::High => "高风险",
-            RiskLevel::Medium => "中风险",
+            RiskLevel::Info => "INFO",
+            RiskLevel::Warn => "WARN",
+            RiskLevel::High => "HIGH",
+            RiskLevel::Critical => "CRITICAL",
         }
+    }
+
+    /// Whether findings of this severity require explicit confirmation before `compose up`.
+    pub fn requires_confirmation(self) -> bool {
+        matches!(self, RiskLevel::High | RiskLevel::Critical)
     }
 }
 
@@ -436,112 +577,57 @@ pub struct ComposeRisk {
     pub detail: String,
 }
 
-/// Statically scan a Compose YAML document for high/medium risk directives:
-/// `privileged: true`, Docker socket mounts, sensitive host path mounts,
-/// `network_mode: host`, plaintext likely-secret environment variables, and
-/// complex YAML anchor/merge constructs that lightweight scanning cannot expand.
+/// Statically scan a Compose YAML document using the structured `yaml-rust2`
+/// parser (`parse_compose_project`), expanding anchors/aliases and `<<:` merges.
+///
+/// Checks: `privileged`, Docker socket mounts, sensitive host path mounts,
+/// `network_mode: host`, dangerous `cap_add`, unconfined `security_opt`,
+/// plaintext likely-secret environment variables, `user: root/0`, and unpinned
+/// `:latest` images.
 ///
 /// Never echoes secret values into findings; never modifies the YAML file.
 pub fn scan_compose_yaml_risks(file_label: &str, content: &str) -> Vec<ComposeRisk> {
-    let mut risks = Vec::new();
-    let mut in_services = false;
-    let mut service_indent: Option<usize> = None;
-    let mut current_service: Option<String> = None;
-    let mut in_env_block = false;
-    let mut env_indent: Option<usize> = None;
-    let mut warned_complex_yaml = false;
-
-    for (idx, raw_line) in content.lines().enumerate() {
-        let line_no = idx + 1;
-        let stripped = strip_yaml_comment(raw_line);
-        let trimmed = stripped.trim();
-        if trimmed.is_empty() || trimmed == "---" || trimmed == "..." {
-            continue;
-        }
-        let indent = raw_line.chars().take_while(|c| *c == ' ').count();
-        let lower = trimmed.to_ascii_lowercase();
-
-        if indent == 0 {
-            if let Some(rest) = trimmed.strip_prefix("services:") {
-                in_services = rest.trim().is_empty();
-            } else {
-                in_services = false;
-            }
-            service_indent = None;
-            current_service = None;
-            in_env_block = false;
-            env_indent = None;
-        } else if in_services {
-            let target_indent = *service_indent.get_or_insert(indent);
-            if indent == target_indent {
-                if let Some((key_raw, _)) = trimmed.split_once(':') {
-                    let key = key_raw.trim().trim_matches('"').trim_matches('\'');
-                    if !key.is_empty() && !key.starts_with('-') && !key.starts_with("<<") {
-                        current_service = Some(key.to_string());
-                        in_env_block = false;
-                        env_indent = None;
-                    }
-                }
-            }
-        }
-
-        if !warned_complex_yaml && has_complex_yaml_syntax(trimmed) {
-            warned_complex_yaml = true;
-            risks.push(ComposeRisk {
-                level: RiskLevel::Medium,
-                file: file_label.to_string(),
-                line_no,
-                category: "complex-yaml",
-                detail: "检测到 YAML 锚点/别名或合并语法（& / * / <<:），轻量扫描不会展开复用块，建议执行 `docker compose config` 复核最终配置".to_string(),
-            });
-        }
-
-        let svc_prefix = current_service
-            .as_deref()
-            .map(|s| format!("[{s}] "))
-            .unwrap_or_default();
-
-        if let Some(ei) = env_indent {
-            if indent <= ei && !trimmed.starts_with('-') {
-                in_env_block = false;
-                env_indent = None;
-            }
-        }
-        if lower == "environment:" {
-            in_env_block = true;
-            env_indent = Some(indent);
-            continue;
-        }
-
-        if let Some(rest) = lower.strip_prefix("privileged:") {
-            if rest.trim() == "true" {
-                risks.push(ComposeRisk {
-                    level: RiskLevel::High,
-                    file: file_label.to_string(),
-                    line_no,
-                    category: "privileged",
-                    detail: format!("{svc_prefix}启用了特权容器（privileged: true）"),
-                });
-            }
-        }
-
-        if lower.contains("docker.sock") {
-            risks.push(ComposeRisk {
+    let project = match parse_compose_project(content) {
+        Ok(p) => p,
+        Err(e) => {
+            return vec![ComposeRisk {
                 level: RiskLevel::High,
                 file: file_label.to_string(),
-                line_no,
-                category: "docker-socket",
-                detail: format!("{svc_prefix}挂载了 Docker Socket（容器等同宿主机 root 权限）"),
+                line_no: 1,
+                category: "yaml-parse-error",
+                detail: format!("Compose YAML 解析失败（未修改原始文件）: {e}"),
+            }];
+        }
+    };
+
+    let mut risks = Vec::new();
+    for svc in &project.services {
+        let prefix = format!("[{}] ", svc.name);
+        let svc_line = find_service_line(content, &svc.name);
+
+        if svc.privileged {
+            risks.push(ComposeRisk {
+                level: RiskLevel::Critical,
+                file: file_label.to_string(),
+                line_no: svc_line,
+                category: "privileged",
+                detail: format!("{prefix}启用了特权容器（privileged: true）"),
             });
         }
 
-        if trimmed.starts_with('-') {
-            let item = trimmed
-                .trim_start_matches('-')
-                .trim()
-                .trim_matches('"')
-                .trim_matches('\'');
-            if let Some((host_path, _)) = item.split_once(':') {
+        for vol in &svc.volumes {
+            let lower = vol.to_ascii_lowercase();
+            if lower.contains("docker.sock") {
+                risks.push(ComposeRisk {
+                    level: RiskLevel::Critical,
+                    file: file_label.to_string(),
+                    line_no: svc_line,
+                    category: "docker-socket",
+                    detail: format!("{prefix}挂载了 Docker Socket（容器等同宿主机 root 权限）"),
+                });
+                continue;
+            }
+            if let Some((host_path, _)) = vol.split_once(':') {
                 let hp = host_path.trim();
                 let is_sensitive = hp == "/"
                     || matches!(
@@ -554,50 +640,103 @@ pub fn scan_compose_yaml_risks(file_label: &str, content: &str) -> Vec<ComposeRi
                     || hp.starts_with("/sys/");
                 if is_sensitive {
                     risks.push(ComposeRisk {
-                        level: RiskLevel::High,
+                        level: RiskLevel::Critical,
                         file: file_label.to_string(),
-                        line_no,
+                        line_no: svc_line,
                         category: "host-mount",
-                        detail: format!("{svc_prefix}挂载了宿主机敏感目录: {hp}"),
+                        detail: format!("{prefix}挂载了宿主机敏感目录: {hp}"),
                     });
                 }
             }
         }
 
-        if let Some(rest) = lower.strip_prefix("network_mode:") {
-            let val = rest.trim().trim_matches('"').trim_matches('\'');
-            if val == "host" {
+        if let Some(ref net) = svc.network_mode {
+            if net.trim().eq_ignore_ascii_case("host") {
                 risks.push(ComposeRisk {
-                    level: RiskLevel::Medium,
+                    level: RiskLevel::High,
                     file: file_label.to_string(),
-                    line_no,
+                    line_no: svc_line,
                     category: "host-network",
-                    detail: format!("{svc_prefix}使用了宿主机网络（network_mode: host）"),
+                    detail: format!("{prefix}使用了宿主机网络（network_mode: host）"),
                 });
             }
         }
 
-        if in_env_block {
-            let kv = trimmed.trim_start_matches('-').trim();
-            let pair = kv
-                .split_once('=')
-                .or_else(|| kv.split_once(':'))
-                .map(|(k, v)| (k.trim(), v.trim().trim_matches('"').trim_matches('\'')));
-            if let Some((k, v)) = pair {
-                if !v.is_empty()
-                    && !v.starts_with("${")
-                    && !v.starts_with('$')
-                    && !v.starts_with("secret://")
+        for cap in &svc.cap_add {
+            let upper = cap.trim().to_ascii_uppercase();
+            if matches!(
+                upper.as_str(),
+                "ALL" | "SYS_ADMIN" | "NET_ADMIN" | "SYS_PTRACE" | "DAC_OVERRIDE" | "SYS_MODULE"
+            ) {
+                risks.push(ComposeRisk {
+                    level: RiskLevel::High,
+                    file: file_label.to_string(),
+                    line_no: svc_line,
+                    category: "cap-add",
+                    detail: format!("{prefix}添加了高权限 Linux Capability: {upper}"),
+                });
+            }
+        }
+
+        for opt in &svc.security_opt {
+            let lower = opt.to_ascii_lowercase();
+            if lower.contains("unconfined") {
+                risks.push(ComposeRisk {
+                    level: RiskLevel::High,
+                    file: file_label.to_string(),
+                    line_no: svc_line,
+                    category: "security-opt",
+                    detail: format!("{prefix}关闭了安全隔离选项: {opt}"),
+                });
+            }
+        }
+
+        for (k, v_opt) in &svc.environment {
+            if let Some(v) = v_opt {
+                let vt = v.trim();
+                if !vt.is_empty()
+                    && !vt.starts_with("${")
+                    && !vt.starts_with('$')
+                    && !vt.starts_with("secret://")
                     && crate::core::secret::is_likely_secret_key(k)
                 {
                     risks.push(ComposeRisk {
-                        level: RiskLevel::Medium,
+                        level: RiskLevel::Warn,
                         file: file_label.to_string(),
-                        line_no,
+                        line_no: svc_line,
                         category: "plaintext-secret",
                         detail: format!(
-                            "{svc_prefix}疑似明文敏感环境变量: {k}（建议改用 .env 或占位符）"
+                            "{prefix}疑似明文敏感环境变量: {k}（建议改用 .env 或 secret://）"
                         ),
+                    });
+                }
+            }
+        }
+
+        if let Some(ref u) = svc.user {
+            let ut = u.trim();
+            if ut == "0" || ut.starts_with("0:") || ut.eq_ignore_ascii_case("root") {
+                risks.push(ComposeRisk {
+                    level: RiskLevel::Warn,
+                    file: file_label.to_string(),
+                    line_no: svc_line,
+                    category: "root-user",
+                    detail: format!("{prefix}显式以 root 用户运行（user: {ut}）"),
+                });
+            }
+        }
+
+        if let Some(ref img) = svc.image {
+            let it = img.trim();
+            if !it.is_empty() && !it.contains("@sha256:") && !it.contains("${") {
+                let is_latest = it.ends_with(":latest") || !it.contains(':');
+                if is_latest {
+                    risks.push(ComposeRisk {
+                        level: RiskLevel::Info,
+                        file: file_label.to_string(),
+                        line_no: svc_line,
+                        category: "unpinned-image",
+                        detail: format!("{prefix}镜像未固定具体版本标签: {it}"),
                     });
                 }
             }
@@ -607,33 +746,16 @@ pub fn scan_compose_yaml_risks(file_label: &str, content: &str) -> Vec<ComposeRi
     risks
 }
 
-/// Detect unquoted YAML anchor (`&name`), alias (`*name`), or merge (`<<:`) syntax.
-fn has_complex_yaml_syntax(trimmed: &str) -> bool {
-    if trimmed.starts_with("<<:") || trimmed == "<<" {
-        return true;
-    }
-    let mut in_single = false;
-    let mut in_double = false;
-    let bytes = trimmed.as_bytes();
-    for i in 0..bytes.len() {
-        match bytes[i] {
-            b'\'' if !in_double => in_single = !in_single,
-            b'"' if !in_single => in_double = !in_double,
-            b'&' | b'*' if !in_single && !in_double => {
-                let prev_delim =
-                    i == 0 || matches!(bytes[i - 1], b' ' | b'\t' | b':' | b'[' | b',');
-                let next_ident = bytes
-                    .get(i + 1)
-                    .map(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
-                    .unwrap_or(false);
-                if prev_delim && next_ident {
-                    return true;
-                }
-            }
-            _ => {}
+/// Best-effort lookup of the 1-based line number where `service_name:` is declared.
+fn find_service_line(content: &str, service_name: &str) -> usize {
+    let needle = format!("{service_name}:");
+    for (idx, line) in content.lines().enumerate() {
+        let t = line.trim();
+        if t == needle || t.starts_with(&format!("{service_name}: ")) {
+            return idx + 1;
         }
     }
-    false
+    1
 }
 
 /// Scan every compose file belonging to a [`ComposeData`] project.
@@ -869,9 +991,14 @@ services:
         let risky_yaml = r#"
 services:
   ops:
-    image: alpine
+    image: alpine:3.20
     privileged: true
     network_mode: host
+    user: root
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp:unconfined
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /etc:/host-etc:ro
@@ -882,37 +1009,56 @@ services:
         assert!(
             findings
                 .iter()
-                .any(|r| r.category == "privileged" && r.level == RiskLevel::High)
+                .any(|r| r.category == "privileged" && r.level == RiskLevel::Critical)
         );
         assert!(
             findings
                 .iter()
-                .any(|r| r.category == "docker-socket" && r.level == RiskLevel::High)
+                .any(|r| r.category == "docker-socket" && r.level == RiskLevel::Critical)
         );
         assert!(
             findings
                 .iter()
-                .any(|r| r.category == "host-mount" && r.level == RiskLevel::High)
+                .any(|r| r.category == "host-mount" && r.level == RiskLevel::Critical)
         );
         assert!(
             findings
                 .iter()
-                .any(|r| r.category == "host-network" && r.level == RiskLevel::Medium)
+                .any(|r| r.category == "host-network" && r.level == RiskLevel::High)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|r| r.category == "cap-add" && r.level == RiskLevel::High)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|r| r.category == "security-opt" && r.level == RiskLevel::High)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|r| r.category == "root-user" && r.level == RiskLevel::Warn)
         );
         let env_finding = findings
             .iter()
             .find(|r| r.category == "plaintext-secret")
             .expect("should flag plaintext DB_PASSWORD");
+        assert_eq!(env_finding.level, RiskLevel::Warn);
         assert!(!env_finding.detail.contains("super-secret-plaintext"));
         assert!(env_finding.detail.starts_with("[ops] "));
 
-        // Commented-out dangerous directives and quoted '*'/'&' must not false-positive.
+        // Commented-out dangerous directives and multi-line strings must not false-positive.
         let commented_yaml = r#"
 services:
   safe:
-    image: alpine
+    image: alpine:3.20
     # privileged: true
     # - /var/run/docker.sock:/var/run/docker.sock
+    command: |
+      echo "privileged: true"
+      echo "/var/run/docker.sock"
     environment:
       CRON_EXPR: "* * * * *"
       LABEL: "a&b"
@@ -920,9 +1066,10 @@ services:
 "#;
         assert!(scan_compose_yaml_risks("compose.yaml", commented_yaml).is_empty());
 
-        // Complex YAML anchors/merge keys emit an explicit advisory warning.
+        // Anchors + merge keys (`<<:`) are genuinely expanded by yaml-rust2 and scanned!
         let anchor_yaml = r#"
 x-common: &default-cfg
+  privileged: true
   restart: unless-stopped
 services:
   api:
@@ -930,8 +1077,22 @@ services:
     image: myapp:latest
 "#;
         let anchor_findings = scan_compose_yaml_risks("compose.yaml", anchor_yaml);
-        assert_eq!(anchor_findings.len(), 1);
-        assert_eq!(anchor_findings[0].category, "complex-yaml");
-        assert_eq!(anchor_findings[0].level, RiskLevel::Medium);
+        assert!(
+            anchor_findings
+                .iter()
+                .any(|r| r.category == "privileged" && r.level == RiskLevel::Critical)
+        );
+        assert!(
+            anchor_findings
+                .iter()
+                .any(|r| r.category == "unpinned-image" && r.level == RiskLevel::Info)
+        );
+
+        // Invalid YAML reports a structured parse error instead of silently returning empty.
+        let bad_yaml = "services:\n  api:\n    image: [unclosed\n";
+        let bad_findings = scan_compose_yaml_risks("compose.yaml", bad_yaml);
+        assert_eq!(bad_findings.len(), 1);
+        assert_eq!(bad_findings[0].category, "yaml-parse-error");
+        assert_eq!(bad_findings[0].level, RiskLevel::High);
     }
 }

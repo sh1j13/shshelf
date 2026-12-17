@@ -1059,7 +1059,7 @@ fn cmd_compose(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
                                 r.detail
                             );
                         }
-                        let has_high = risks.iter().any(|r| r.level == compose::RiskLevel::High);
+                        let has_high = risks.iter().any(|r| r.level.requires_confirmation());
                         if has_high && !auto_yes {
                             use std::io::{IsTerminal, Write};
                             if !std::io::stdin().is_terminal() {
