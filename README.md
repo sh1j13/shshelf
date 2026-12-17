@@ -2,7 +2,7 @@
 
 # ◆ shshelf
 
-**Your Personal Developer Environment Manager in the Terminal**
+**shshelf v1.5.0 — Stable Release · Your Personal Developer Environment Manager in the Terminal**
 
 *Keep every script, `$PATH` command, environment variable, shell alias, and Docker Compose project organized in one blazing-fast Rust TUI & CLI — without ever touching `~/.zshrc` or `~/.bashrc`.*
 

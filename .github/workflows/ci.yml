@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -50,10 +53,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check advisories (cargo-audit)
-        uses: rustsec/audit-check@v2
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          tool: cargo-audit
+
+      - name: Check advisories (cargo-audit)
+        run: cargo audit
 
       - name: Check licenses & sources (cargo-deny)
         uses: EmbarkStudios/cargo-deny-action@v2
