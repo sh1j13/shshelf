@@ -1513,7 +1513,7 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
     match sub {
         "-h" | "--help" | "help" => {
             println!(
-                "用法:\n  shshelf plugin list\n  shshelf plugin run <name> [--trust|--yes] [--] [args...]\n  shshelf plugin history"
+                "用法:\n  shshelf plugin list\n  shshelf plugin run <name> [--trust|--yes] [--] [args...]\n  shshelf plugin trust <name> [--yes]\n  shshelf plugin untrust <name>\n  shshelf plugin verify <name>\n  shshelf plugin history"
             );
             Ok(())
         }
@@ -1618,6 +1618,83 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
             repo.save(workspace, &data)?;
             if code != 0 {
                 anyhow::bail!("插件 '{name}' 退出码: {code}");
+            }
+            Ok(())
+        }
+        "trust" => {
+            let name = rest
+                .first()
+                .context("用法: shshelf plugin trust <name> [--yes]")?;
+            let auto_yes = rest[1..].iter().any(|a| a == "--yes" || a == "-y");
+            let (repo, mut data) = load_repo(workspace)?;
+            let plugin = plugins::find_plugin(workspace, name)?;
+            let current_hash = plugins::file_sha256_hex(&plugin.canonical_path)?;
+
+            eprintln!("插件信任核对：");
+            eprintln!("  名称:    {}", plugin.name);
+            eprintln!("  来源:    {}", plugin.source);
+            eprintln!("  路径:    {}", plugin.canonical_path.display());
+            eprintln!("  SHA-256: {}", current_hash);
+
+            if !auto_yes {
+                use std::io::{IsTerminal, Write};
+                if !std::io::stdin().is_terminal() {
+                    anyhow::bail!(
+                        "非交互模式下信任插件 '{}' 请核对路径与摘要后追加 --yes",
+                        plugin.name
+                    );
+                }
+                eprint!("确认信任该插件吗？[y/N]: ");
+                let _ = std::io::stderr().flush();
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    anyhow::bail!("已取消信任插件 '{}'", plugin.name);
+                }
+            }
+
+            plugins::record_trust(&mut data, &plugin, &current_hash);
+            repo.save(workspace, &data)?;
+            println!("已信任插件: {} ({})", plugin.name, current_hash);
+            Ok(())
+        }
+        "untrust" => {
+            let name = rest.first().context("用法: shshelf plugin untrust <name>")?;
+            let (repo, mut data) = load_repo(workspace)?;
+            if plugins::revoke_trust(&mut data, name) {
+                repo.save(workspace, &data)?;
+                println!("已撤销插件信任: {name}");
+            } else {
+                println!("插件 '{name}' 当前不在信任列表中");
+            }
+            Ok(())
+        }
+        "verify" => {
+            let name = rest.first().context("用法: shshelf plugin verify <name>")?;
+            let (_, data) = load_repo(workspace)?;
+            let plugin = plugins::find_plugin(workspace, name)?;
+            let current_hash = plugins::file_sha256_hex(&plugin.canonical_path)?;
+            let status = plugins::check_trust(&data, &plugin, &current_hash);
+
+            println!("插件校验结果:");
+            println!("  名称:     {}", plugin.name);
+            println!("  来源:     {}", plugin.source);
+            println!("  入口路径: {}", plugin.path.display());
+            println!("  规范路径: {}", plugin.canonical_path.display());
+            println!("  SHA-256:  {}", current_hash);
+            println!("  信任状态: {}", status.label());
+            if let plugins::TrustStatus::Changed {
+                prev_path,
+                prev_sha256,
+            } = status
+            {
+                println!("  原路径:   {}", prev_path.display());
+                println!("  原摘要:   {}", prev_sha256);
+                anyhow::bail!(
+                    "插件 '{}' 的路径或内容已发生变化，已拒绝视为可信（核对后可重新执行 `shshelf plugin trust {}`）",
+                    plugin.name,
+                    plugin.name
+                );
             }
             Ok(())
         }

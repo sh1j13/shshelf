@@ -148,6 +148,11 @@ pub fn record_trust(data: &mut WorkspaceData, plugin: &PluginInfo, sha256: &str)
     );
 }
 
+/// Revoke persisted trust for plugin `name`. Returns `true` if a trust record existed.
+pub fn revoke_trust(data: &mut WorkspaceData, name: &str) -> bool {
+    data.trusted_plugins.remove(name).is_some()
+}
+
 /// Record a plugin execution into `WorkspaceData::plugin_history` (newest first).
 pub fn record_run(data: &mut WorkspaceData, record: PluginRunRecord) {
     data.plugin_history.insert(0, record);
@@ -379,6 +384,11 @@ mod tests {
             TrustStatus::Changed { .. }
         ));
         assert!(run_verified_plugin(&env.ws, p, &hash1, &[]).is_err());
+
+        // Revoking trust returns the plugin to Untrusted.
+        assert!(revoke_trust(&mut data, &p.name));
+        assert!(!revoke_trust(&mut data, &p.name));
+        assert_eq!(check_trust(&data, p, &hash2), TrustStatus::Untrusted);
 
         assert!(!is_valid_plugin_name("../evil"));
         assert!(!is_valid_plugin_name(""));

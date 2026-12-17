@@ -583,8 +583,28 @@ fn profile_diff_init_doctor_fish_secret_and_plugin_work_end_to_end() {
         // Execution history is persisted
         let phist = h.ok(&h.workdir_a, &["plugin", "history"]);
         assert!(phist.contains("echo-ws"));
-        // Tampering with plugin content invalidates trust and blocks execution
+        // Verify reports trusted status and SHA-256
+        let pverify = h.ok(&h.workdir_a, &["plugin", "verify", "echo-ws"]);
+        assert!(pverify.contains("SHA-256:"));
+        assert!(pverify.contains("已信任"));
+        // Untrust revokes trust and blocks subsequent non-interactive execution
+        h.ok(&h.workdir_a, &["plugin", "untrust", "echo-ws"]);
+        assert!(
+            !h.run_in(&h.workdir_a, &["plugin", "run", "echo-ws", "after-untrust"])
+                .status
+                .success()
+        );
+        // Re-trust without running via `plugin trust --yes`, then run succeeds
+        h.ok(&h.workdir_a, &["plugin", "trust", "echo-ws", "--yes"]);
+        let prun3 = h.ok(&h.workdir_a, &["plugin", "run", "echo-ws", "retrusted"]);
+        assert!(prun3.contains("ARG=retrusted"));
+        // Tampering with plugin content invalidates trust, fails `verify`, and blocks execution
         std::fs::write(&plug, "#!/bin/sh\necho TAMPERED\n").unwrap();
+        assert!(
+            !h.run_in(&h.workdir_a, &["plugin", "verify", "echo-ws"])
+                .status
+                .success()
+        );
         assert!(
             !h.run_in(&h.workdir_a, &["plugin", "run", "echo-ws", "again"])
                 .status
