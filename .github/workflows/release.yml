@@ -171,20 +171,28 @@ jobs:
             echo ""
             echo "---"
             echo ""
-            echo "### 安装与校验 / Install & Verify"
+            echo "### Install & Verify / 安装与校验"
+            echo ""
+            echo "Download the archive for your platform, verify its SHA-256 checksum, and install it on your \`PATH\`:"
+            echo ""
+            echo "下载对应平台的压缩包，核对 SHA-256 校验和后放入 \`PATH\`："
             echo ""
             echo '```bash'
             echo 'sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS: shasum -a 256 -c'
             echo 'tar -xzf shshelf-<target>.tar.gz'
-            echo 'install -m 755 shshelf ~/.local/bin/'
+            echo 'install -m 755 shshelf ~/.local/bin/shshelf'
             echo '```'
             echo ""
-            echo "| Platform | Target triple |"
+            echo "| Platform / 平台 | Target triple / 目标三元组 |"
             echo "|---|---|"
             echo '| Linux x86_64 (static musl) | `x86_64-unknown-linux-musl` |'
             echo '| Linux aarch64 (static musl) | `aarch64-unknown-linux-musl` |'
             echo '| macOS Intel | `x86_64-apple-darwin` |'
             echo '| macOS Apple Silicon | `aarch64-apple-darwin` |'
+            echo ""
+            echo "> Linux binaries are statically linked (no glibc dependency). On macOS, if Gatekeeper blocks an unsigned binary, run \`xattr -d com.apple.quarantine ./shshelf\`."
+            echo ">"
+            echo "> Linux 发行版为静态 musl 构建（无 glibc 依赖）；macOS 未签名二进制若被 Gatekeeper 拦截，可执行 \`xattr -d com.apple.quarantine ./shshelf\`。"
           } > "$NOTES_FILE"
 
       - name: Create release

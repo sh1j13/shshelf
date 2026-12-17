@@ -33,7 +33,7 @@ Developers accumulate dozens of helper scripts across `~/.local/bin`, `~/go/bin`
 - 🛡️ **Zero RC Pollution**: Reads `~/.zshrc` / `~/.bashrc` strictly read-only. Every write is enforced by a multi-root `Guard` boundary and atomic `0600` file writes.
 - 📦 **Five Unified Asset Types**: Manage **Scripts**, **Commands**, **Environment Variables**, **Aliases**, and **Docker Compose** projects through one consistent model.
 - 🎨 **6 Built-in Themes & Bilingual UI**: Press `M` to cycle themes (`Tokyo Night`, `Catppuccin Mocha`, `Gruvbox Dark`, `Nord`, `Dracula`, `Solarized Light`); press `L` to switch between **English** and **简体中文**.
-- 🩺 **Unified Health Checks (`doctor`)**: Catch missing `+x` permissions, broken shebang interpreters, missing `# deps:`, invalid env/alias definitions, and broken Compose projects at a glance.
+- 🩺 **6-Domain Diagnostic Center (`doctor`)**: Read-only `PASS / WARN / FAIL / SKIP` diagnostics across Workspace, Profile, Shell Loader, Secret references, Plugins, and Compose — plus actionable remediation hints for every asset.
 - 🔄 **Backup, Preview & Safe Restore**: Take timestamped snapshots, preview diffs before restoring, and automatically keep a `pre-restore` safety snapshot.
 - 🐚 **First-Class Shell Integration**: Generates clean loaders for **Bash**, **Zsh**, and **Fish** (`init.sh` / `init.fish`, `env.sh` / `env.fish`, `aliases.sh` / `aliases.fish`) plus an extension-less `bin/` symlink farm.
 
@@ -45,9 +45,9 @@ Developers accumulate dozens of helper scripts across `~/.local/bin`, `~/go/bin`
 |:---:|---|---|---|
 | 📜 | **Scripts** | Managed / Indexed | Create, copy/move import, edit, trash & restore, auto-note from `#` comments, health checks, tmux & foreground execution with arg history |
 | ⚙️ | **Commands** | Indexed only | `$PATH` discovery deduplicated by canonical path, availability check, `--version` probing (never copies or deletes system binaries) |
-| 🔐 | **Environment** | Managed | CRUD, named Profiles (`dev`/`prod`), `profile diff`, target vs. loaded sync detection, secret masking (`••••••••`), optional OS keyring |
+| 🔐 | **Environment** | Managed | CRUD, named Profiles (`dev`/`prod`), `profile check` & `profile diff`, target vs. loaded sync detection, no-argv `--secret` input, secret masking (`••••••••`), optional OS keyring (`secret://`) |
 | ⚡ | **Aliases** | Managed | CRUD with `sh` / `bash` / `zsh` / `fish` targeting, standalone `aliases.sh` & `aliases.fish` export with runtime shell guards |
-| 🐳 | **Docker Compose** | Managed | Full directory import (symlink-escape safe), zero-dependency YAML service parser, `up` / `stop` / `restart` / `ps` / `logs` execution |
+| 🐳 | **Docker Compose** | Managed | Full directory import (symlink-escape safe, atomic staging), structured `yaml-rust2` parser (anchors & `<<:` merges), 4-level static risk scanner (`CRITICAL`/`HIGH`/`WARN`/`INFO`), `up` / `stop` / `restart` / `ps` / `logs` |
 
 ---
 
@@ -119,13 +119,16 @@ SHSHELF_LANG=en shshelf                  # Start in English (default: zh)
 ```bash
 # 1. Manage scripts, env vars, aliases, and Compose projects
 shshelf script import ./deploy.sh --category ops --tags ci
-shshelf env add API_TOKEN s3cr3t --profile prod --secret
-shshelf env list                          # Secrets masked as •••••••• by default
+shshelf env add APP_ENV production --profile prod
+printf '%s\n' "$SECRET" | shshelf env add API_TOKEN --profile prod --secret --stdin
+shshelf env list                          # Secrets masked as •••••••• by default (--reveal to show)
 shshelf alias add gs "git status" --shell zsh
 shshelf compose import ./nginx-stack --category infra
+shshelf compose check nginx-stack         # 4-level static risk check (CRITICAL/HIGH/WARN/INFO)
 shshelf compose up nginx-stack
 
-# 2. Profiles, diff, and unified shell loaders (Bash / Zsh / Fish)
+# 2. Profiles, consistency check, diff, and unified shell loaders (Bash / Zsh / Fish)
+shshelf profile check prod                # Validates keys, duplicates, secret:// refs & sync state
 shshelf profile diff dev prod
 shshelf profile init                      # Generates init.sh & init.fish
 shshelf profile status                    # Compares saved target vs. loaded shell profile
@@ -134,14 +137,16 @@ shshelf alias export                      # Generates standalone aliases.sh
 shshelf --export-fish                     # Generates env.fish & aliases.fish
 
 # 3. Diagnostics, backup/restore, themes, language, keyring & plugins
-shshelf doctor --update                   # Unified health check across all 5 asset types
+shshelf doctor                            # Read-only 6-domain environment & asset diagnostic center
 shshelf backup create --label before-ops
 shshelf backup preview <backup-id>
 shshelf backup restore <backup-id> --yes  # Auto-creates a pre-restore safety snapshot
 shshelf theme list && shshelf theme set nord
 shshelf lang list  && shshelf lang set en
 shshelf secret status                     # Linux secret-tool / macOS security CLI
-shshelf plugin list                       # Discovers executable shshelf-* plugins
+shshelf plugin list                       # Shows source, trust status, SHA-256 prefix & last run
+shshelf plugin verify <name>              # Verifies canonical path & SHA-256 (exits non-zero on tamper)
+shshelf plugin run <name> --restricted    # Linux Bubblewrap sandbox prototype (fails closed if unavailable)
 ```
 
 ### Clean Shell Integration (Opt-In)
@@ -248,7 +253,7 @@ Contributions of all kinds are welcome — bug reports, feature ideas, new theme
   3. Verify all four CI gates pass locally:
      ```bash
      cargo fmt --all -- --check
-     cargo clippy --all-targets -- -D warnings
+     cargo clippy --all-targets --all-features -- -D warnings
      cargo test --all-targets
      cargo build --release
      ```
@@ -288,7 +293,7 @@ See the full text in [LICENSE](LICENSE).
 - 🛡️ **绝不污染系统配置**：`~/.zshrc`、`~/.bashrc` 只读不写；所有写入均受 `Guard` 多根边界强制约束，敏感数据与导出文件在 Unix 下以 **`0600`** 权限原子落盘。
 - 📦 **五类核心资产统一管理**：**Scripts（脚本）**、**Commands（命令）**、**Environment（环境变量）**、**Aliases（别名）**、**Docker Compose** 共用同一套模型、分类、标签与搜索。
 - 🎨 **内置 6 套主题 + 中英文双语**：界面内按 `M` 一键切换 6 套经典主题（`Tokyo Night` / `Catppuccin Mocha` / `Gruvbox Dark` / `Nord` / `Dracula` / `Solarized Light`）；按 `L` 一键切换 **简体中文 / English**。
-- 🩺 **五类资产统一健康检查（`doctor`）**：缺执行权限（`X` 一键修复）、解释器不在 PATH、`# deps:` 依赖缺失、无效别名/变量、Compose 配置缺失，一眼诊断。
+- 🩺 **六大领域健康诊断中心（`doctor`）**：默认严格只读，按 `PASS / WARN / FAIL / SKIP` 覆盖 Workspace、Profile、Shell Loader、Secret 引用、Plugin 与 Compose 六大领域，并逐条给出可操作修复建议。
 - 🔄 **备份、预览与安全恢复**：支持手动快照、备份列表、恢复差异预览校验，恢复前自动生成 `pre-restore` 保护备份；支持旧版数据自动迁移。
 - 🐚 **原生多 Shell 集成**：同时支持 **Bash**、**Zsh** 与 **Fish**，生成 `init.sh` / `init.fish` 统一加载器与无扩展名 `bin/` 软链农场，并区分「目标 Profile」与「当前终端已加载 Profile」。
 
@@ -300,9 +305,9 @@ See the full text in [LICENSE](LICENSE).
 |:---:|---|---|---|
 | 📜 | **Scripts（脚本）** | 托管 / 索引 | 新建、复制/移动导入、编辑、回收站与恢复、首行 `#` 注释自动提取备注、健康检查、tmux/前台运行与参数历史 |
 | ⚙️ | **Commands（命令）** | 只索引不托管 | 扫描 `$PATH` 并按规范路径去重、可用性检查、`--version` 探测（绝不复制或删除系统二进制） |
-| 🔐 | **Environment（环境变量）** | 托管 | CRUD、命名 Profile（`dev`/`prod`）、`profile diff` 差异对比、目标/已加载状态检查、敏感值脱敏（`••••••••`）、可选系统密钥环 |
+| 🔐 | **Environment（环境变量）** | 托管 | CRUD、命名 Profile（`dev`/`prod`）、`profile check` 与 `profile diff`、目标/已加载状态检测、`--secret` 禁止位置参数明文、脱敏（`••••••••`）、系统密钥环（`secret://`） |
 | ⚡ | **Aliases（别名）** | 托管 | CRUD、支持 `sh` / `bash` / `zsh` / `fish` 区分，单独导出 `aliases.sh` 与 `aliases.fish`（带 Shell 条件守卫） |
-| 🐳 | **Docker Compose** | 托管 | 完整项目目录导入（拒绝符号链接逃逸）、零依赖 YAML 服务列表解析、`up` / `stop` / `restart` / `ps` / `logs` 执行 |
+| 🐳 | **Docker Compose** | 托管 | 完整项目目录原子导入（拒绝符号链接逃逸）、`yaml-rust2` 结构化解析（支持锚点与 `<<:` 合并）、四级静态风险扫描（`CRITICAL`/`HIGH`/`WARN`/`INFO`）、`up`/`stop`/`restart`/`ps`/`logs` |
 
 ---
 
@@ -355,14 +360,16 @@ SHSHELF_LANG=en shshelf                  # 以英文界面启动
 ```bash
 # 1. 五类资产管理
 shshelf script import ./deploy.sh --category ops --tags ci
-shshelf env add API_TOKEN s3cr3t --profile prod --secret
+shshelf env add APP_ENV production --profile prod
+printf '%s\n' "$SECRET" | shshelf env add API_TOKEN --profile prod --secret --stdin
 shshelf env list                          # 敏感变量默认隐藏为 ••••••••（--reveal 显示明文）
 shshelf alias add gs "git status" --shell zsh
 shshelf compose import ./nginx-stack --category infra
-shshelf compose services nginx-stack
+shshelf compose check nginx-stack         # 四级静态风险扫描（CRITICAL/HIGH/WARN/INFO）
 shshelf compose up nginx-stack
 
-# 2. Profiles、差异对比与多 Shell 集成（Bash / Zsh / Fish）
+# 2. Profiles、一致性检查、差异对比与多 Shell 集成（Bash / Zsh / Fish）
+shshelf profile check prod                # 校验变量名、重复定义、secret:// 引用与同步状态
 shshelf profile diff dev prod             # 对比两套 profile 的变量差异
 shshelf profile init                      # 生成 init.sh 与 init.fish 统一加载器
 shshelf profile status                    # 对比工作空间目标 Profile 与终端已加载 Profile
@@ -371,14 +378,16 @@ shshelf alias export                      # 单独导出 aliases.sh
 shshelf --export-fish                     # 导出 Fish 专用的 env.fish 与 aliases.fish
 
 # 3. 诊断、备份恢复、主题、语言、系统密钥环与插件
-shshelf doctor --update                   # 五类资产统一健康检查并更新状态
+shshelf doctor                            # 六大领域环境与安全诊断中心（默认只读）
 shshelf backup create --label before-ops  # 创建带清单的手动备份
 shshelf backup preview <backup-id>        # 恢复前差异预览与完整性校验
 shshelf backup restore <backup-id> --yes  # 恢复（自动先创建 pre-restore 保护备份）
 shshelf theme list && shshelf theme set nord
 shshelf lang list  && shshelf lang set zh
 shshelf secret status                     # 检测系统密钥环（Linux secret-tool / macOS security）
-shshelf plugin list                       # 发现 <workspace>/plugins/shshelf-* 与 PATH 插件
+shshelf plugin list                       # 展示来源、信任状态、SHA-256 前缀与最近执行
+shshelf plugin verify <name>              # 校验规范路径与 SHA-256（篡改时返回非零退出码）
+shshelf plugin run <name> --restricted    # Linux Bubblewrap 沙箱原型（不可用时失败关闭）
 ```
 
 ### 接入你的 Shell（完全自主可控）
@@ -453,7 +462,7 @@ source /你的工作空间路径/shshelf-workspace/init.fish
   3. 提交前确保本地四道 CI 门禁全部通过：
      ```bash
      cargo fmt --all -- --check
-     cargo clippy --all-targets -- -D warnings
+     cargo clippy --all-targets --all-features -- -D warnings
      cargo test --all-targets
      cargo build --release
      ```
