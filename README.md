@@ -1,348 +1,436 @@
-# shshelf
+<div align="center">
 
-> Your personal developer environment manager in the terminal — scripts, commands, environment variables, shell aliases, and Docker Compose projects in one place.
+# ◆ shshelf
 
-`shshelf` is a Rust TUI + CLI that keeps your scripts, `$PATH` commands,
-environment variables, shell aliases, and Docker Compose projects organized in
-a single global workspace — with notes, tags, categories, health checks, run
-history, switchable profiles, and backup/restore — while **never touching
-`~/.zshrc` or `~/.bashrc`**.
+**Your Personal Developer Environment Manager in the Terminal**
 
-终端里的个人开发者环境管理器。散落在 `~/.local/bin`、`~/go/bin`、项目目录里的脚本，
-`~/.zshrc` 里堆着的 `export` 和 `alias`，以及常用的 Docker Compose 项目，
-shshelf 通过统一的全局工作空间、yazi 风格三栏 TUI 与完整 CLI 子命令集中管理。
+*Keep every script, `$PATH` command, environment variable, shell alias, and Docker Compose project organized in one blazing-fast Rust TUI & CLI — without ever touching `~/.zshrc` or `~/.bashrc`.*
 
-- **五类核心资产**：托管脚本（Scripts）、索引命令（Commands）、环境变量（Environment）、Shell 别名（Aliases）与 Docker Compose 项目。
-- **全局工作空间**：默认位于项目同级的 `../shshelf-workspace`（`$SHSHELF_WORKSPACE` 可覆盖），在任意目录启动均访问同一份数据。
-- **只读系统配置与安全边界**：`~/.zshrc`、`~/.bashrc` 只读不写；所有写入均经 `src/safety.rs` 的多根 `Guard` 校验，状态文件与导出脚本在 Unix 下采用 `0600` 权限原子写入。
-- **脚本健康检查**：缺执行权限、解释器不在 PATH、`# deps:` 声明的依赖缺失，一眼看到，`X` 一键修复。
-- **环境 Profiles 与 Shell 集成**：`dev` / `prod` 整套变量一键切换，导出可 `source` 的 `env.sh` 与独立的 `aliases.sh`。
-- **备份与回收站**：支持手动快照、备份列表、恢复差异预览与恢复前自动 `pre-restore` 保护备份；删除脚本先进工作空间 `trash/`，可恢复。
+[![Release](https://img.shields.io/github/v/release/sh1j13/shshelf?style=flat-square&color=7aa2f7)](https://github.com/sh1j13/shshelf/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/sh1j13/shshelf/ci.yml?style=flat-square&label=CI)](https://github.com/sh1j13/shshelf/actions)
+[![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange?style=flat-square&logo=rust)](https://www.rust-lang.org/)
+[![Platform](https://img.shields.io/badge/Platform-Linux%20%7C%20macOS-lightgrey?style=flat-square)](#installation)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-## 目录
+[**English**](#english) · [**简体中文**](#简体中文)
 
-- [功能](#功能)
-- [安装](#安装)
-- [快速开始](#快速开始)
-- [快捷键](#快捷键)
-- [安全边界](#安全边界)
-- [配置](#配置)
-- [开发](#开发)
-- [贡献](#贡献)
-- [许可证](#许可证)
+<br/>
 
-## 功能
+<img src="assets/screenshots/tui-main.jpg" alt="shshelf TUI — Tokyo Night three-pane view" width="95%" />
 
-| | |
+</div>
+
+---
+
+<a id="english"></a>
+
+## ✨ Why `shshelf`?
+
+Developers accumulate dozens of helper scripts across `~/.local/bin`, `~/go/bin`, and project folders, pile `export` and `alias` lines into `~/.zshrc`, and maintain local Docker Compose stacks — until two months later you forget what exists, whether it is on `$PATH`, which profile it needs, or how to invoke it.
+
+**`shshelf`** brings everything onto a single **Yazi-style three-pane terminal shelf** backed by a global workspace and a full CLI:
+
+- 🛡️ **Zero RC Pollution**: Reads `~/.zshrc` / `~/.bashrc` strictly read-only. Every write is enforced by a multi-root `Guard` boundary and atomic `0600` file writes.
+- 📦 **Five Unified Asset Types**: Manage **Scripts**, **Commands**, **Environment Variables**, **Aliases**, and **Docker Compose** projects through one consistent model.
+- 🎨 **6 Built-in Themes & Bilingual UI**: Press `M` to cycle themes (`Tokyo Night`, `Catppuccin Mocha`, `Gruvbox Dark`, `Nord`, `Dracula`, `Solarized Light`); press `L` to switch between **English** and **简体中文**.
+- 🩺 **Unified Health Checks (`doctor`)**: Catch missing `+x` permissions, broken shebang interpreters, missing `# deps:`, invalid env/alias definitions, and broken Compose projects at a glance.
+- 🔄 **Backup, Preview & Safe Restore**: Take timestamped snapshots, preview diffs before restoring, and automatically keep a `pre-restore` safety snapshot.
+- 🐚 **First-Class Shell Integration**: Generates clean loaders for **Bash**, **Zsh**, and **Fish** (`init.sh` / `init.fish`, `env.sh` / `env.fish`, `aliases.sh` / `aliases.fish`) plus an extension-less `bin/` symlink farm.
+
+---
+
+## 🧩 Five Core Asset Types
+
+| Icon | Asset Type | Boundary | Capabilities |
+|:---:|---|---|---|
+| 📜 | **Scripts** | Managed / Indexed | Create, copy/move import, edit, trash & restore, auto-note from `#` comments, health checks, tmux & foreground execution with arg history |
+| ⚙️ | **Commands** | Indexed only | `$PATH` discovery deduplicated by canonical path, availability check, `--version` probing (never copies or deletes system binaries) |
+| 🔐 | **Environment** | Managed | CRUD, named Profiles (`dev`/`prod`), `profile diff`, target vs. loaded sync detection, secret masking (`••••••••`), optional OS keyring |
+| ⚡ | **Aliases** | Managed | CRUD with `sh` / `bash` / `zsh` / `fish` targeting, standalone `aliases.sh` & `aliases.fish` export with runtime shell guards |
+| 🐳 | **Docker Compose** | Managed | Full directory import (symlink-escape safe), zero-dependency YAML service parser, `up` / `stop` / `restart` / `ps` / `logs` execution |
+
+---
+
+## 📸 Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/tui-gruvbox-new-script.png" alt="Gruvbox Dark theme & New Script modal" />
+      <br/>
+      <sub><b>Gruvbox Dark Theme</b> — Creating a new script in-place</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/tui-help.jpg" alt="Built-in keyboard shortcut reference" />
+      <br/>
+      <sub><b>Full Keyboard Workflow</b> — Built-in help overlay (<code>?</code>)</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 📦 Installation
+
+### Prebuilt Binaries (Recommended)
+
+Download the archive for your platform from [GitHub Releases](https://github.com/sh1j13/shshelf/releases):
+
+| Platform | Archive |
 |---|---|
-| **三栏 TUI** | 列表 / 预览 / 元数据，`h` `l` 切换焦点，与 yazi 同款手感，窄终端安全 |
-| **五类统一资产** | Scripts（托管）、Commands（索引）、Environment（托管+敏感脱敏）、Aliases（托管+`aliases.sh`）、Docker Compose（目录导入+服务解析+`up/stop/restart/ps/logs`） |
-| **备注、分类与标签** | 从脚本首行 `#` 注释自动提取备注，支持分类、多标签与收藏 |
-| **健康检查** | 执行权限、shebang 解释器、`# deps:` 声明的外部命令、命令可用性与版本探测 |
-| **运行与记录** | tmux 新窗口或前台运行；`R` 带参数并记住历史；记录耗时与退出码 |
-| **模糊搜索** | `dbd` 匹配 `db-dump.sh`；`@no-path` `@warn` `@fav` 结构化过滤；`#标签` 过滤 |
-| **环境与别名导出** | `env.sh`（Profiles + 托管变量 + `bin/` 软链农场）与独立 `aliases.sh`（支持 `sh`/`bash`/`zsh`） |
-| **备份与恢复** | 手动快照、备份列表、恢复预览校验、恢复前自动 `pre-restore` 备份、旧版自动迁移 |
-| **回收站** | 软删除、恢复、永久删除，30 天自动清理 |
-| **无字体依赖** | 默认通用 Unicode 图标，不装 Nerd Font 也不乱码 |
-
-## 安装
-
-### 预编译二进制（推荐）
-
-从 [Releases](https://github.com/sh1j13/shshelf/releases) 下载对应平台的压缩包：
-
-| 平台 | 文件名 |
-|------|--------|
-| Linux x86_64（静态） | `shshelf-x86_64-unknown-linux-musl.tar.gz` |
-| Linux aarch64（静态） | `shshelf-aarch64-unknown-linux-musl.tar.gz` |
+| Linux x86_64 (static musl) | `shshelf-x86_64-unknown-linux-musl.tar.gz` |
+| Linux aarch64 (static musl) | `shshelf-aarch64-unknown-linux-musl.tar.gz` |
 | macOS Intel | `shshelf-x86_64-apple-darwin.tar.gz` |
 | macOS Apple Silicon | `shshelf-aarch64-apple-darwin.tar.gz` |
 
 ```bash
-sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS 用 shasum -a 256 -c
+sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS: shasum -a 256 -c
 tar -xzf shshelf-<target>.tar.gz
-install -m 755 shshelf ~/.local/bin/
+install -m 755 shshelf ~/.local/bin/shshelf
 ```
 
-Linux 版本是**静态链接**的（musl），不依赖 glibc 版本，任何发行版都能直接跑。
+> Linux binaries are statically linked with **musl** — zero glibc dependency, runs on any distro (Fedora, Ubuntu, Arch, Alpine, Debian).
 
-### 从源码编译
+### Build from Source
 
-需要 Rust 1.85+（edition 2024）。
+Requires **Rust 1.85+** (Edition 2024):
 
 ```bash
 git clone https://github.com/sh1j13/shshelf.git
 cd shshelf
 cargo build --release
-./target/release/shshelf
+install -m 755 target/release/shshelf ~/.local/bin/shshelf
 ```
 
-或直接使用仓库里的 `run.sh`，它会优先使用项目本地的 `.toolchain/`（如果存在），
-否则回退到系统 `cargo`：
+---
+
+## 🚀 Quick Start
+
+### Launch the TUI
 
 ```bash
-./run.sh          # 启动
-./run.sh build    # 构建 release
+shshelf                                  # Launch the 3-pane TUI
+SHSHELF_THEME=catppuccin-mocha shshelf   # Start with a specific theme
+SHSHELF_LANG=en shshelf                  # Start in English (default: zh)
 ```
 
-装到 PATH，方便在任意目录启动：
+### Everyday CLI Workflows
 
 ```bash
-cargo install --path .
-# 或
-ln -s "$PWD/target/release/shshelf" ~/.local/bin/shshelf
+# 1. Manage scripts, env vars, aliases, and Compose projects
+shshelf script import ./deploy.sh --category ops --tags ci
+shshelf env add API_TOKEN s3cr3t --profile prod --secret
+shshelf env list                          # Secrets masked as •••••••• by default
+shshelf alias add gs "git status" --shell zsh
+shshelf compose import ./nginx-stack --category infra
+shshelf compose up nginx-stack
+
+# 2. Profiles, diff, and unified shell loaders (Bash / Zsh / Fish)
+shshelf profile diff dev prod
+shshelf profile init                      # Generates init.sh & init.fish
+shshelf profile status                    # Compares saved target vs. loaded shell profile
+shshelf --export-env                      # Generates env.sh + bin/ symlink farm
+shshelf alias export                      # Generates standalone aliases.sh
+shshelf --export-fish                     # Generates env.fish & aliases.fish
+
+# 3. Diagnostics, backup/restore, themes, language, keyring & plugins
+shshelf doctor --update                   # Unified health check across all 5 asset types
+shshelf backup create --label before-ops
+shshelf backup preview <backup-id>
+shshelf backup restore <backup-id> --yes  # Auto-creates a pre-restore safety snapshot
+shshelf theme list && shshelf theme set nord
+shshelf lang list  && shshelf lang set en
+shshelf secret status                     # Linux secret-tool / macOS security CLI
+shshelf plugin list                       # Discovers executable shshelf-* plugins
 ```
 
-## 快速开始
+### Clean Shell Integration (Opt-In)
+
+`shshelf` never edits your shell rc files. Whenever you want your scripts, environment variables, and aliases in your terminal, add **one line** manually:
 
 ```bash
-shshelf -s ./scripts   # 指定额外扫描的脚本目录（默认项目内 scripts/）
+# ~/.bashrc or ~/.zshrc
+source /path/to/shshelf-workspace/init.sh
 ```
 
-不进 TUI 也能看：
-
-```bash
-./run.sh list | head -30   # 扫描到的脚本/二进制及 PATH 状态（✓ / ✗）
-./run.sh rc                # 解析出的顶层 export / alias 定义
-./run.sh export-env        # 生成工作空间的 env.sh + bin/ 软链
+```fish
+# ~/.config/fish/config.fish
+source /path/to/shshelf-workspace/init.fish
 ```
 
-### 导出的 PATH 是怎么组织的
+Reload anytime in-place with `shshelf-reload`.
 
-`export-env` **不会**把 `scripts/` 下的每个子目录都塞进 PATH。它只往 PATH
-加一个目录（工作空间的 `bin/`），然后在里面给每个脚本建一个**去掉扩展名**的软链：
+---
 
-```
-shshelf-workspace/bin/db-dump   -> ../../shshelf/scripts/backup/db-dump.sh
-shshelf-workspace/bin/serve     -> ../../shshelf/scripts/dev/serve.sh
-shshelf-workspace/bin/kit       -> ../../shshelf/scripts/dev/kit.sh
-```
+## ⌨️ Keybindings & Search
 
-所以 `db-dump.sh` 实际敲的是 `db-dump`。软链是相对路径，整个项目目录
-挪了位置也不会断。重名脚本会自动加父目录前缀（`dev-run` / `net-run`）。
-软链指向项目外会被 `Guard` 拒绝；脚本删除后下次导出会自动清掉对应软链。
+| Key | Action |
+|---|---|
+| `j` / `k` or `↑` / `↓` | Move selection / scroll preview / select env var |
+| `h` / `l` or `←` / `→` | Switch focus across **List / Preview / Meta** |
+| `Tab` / `Shift+Tab` | Switch top tabs (`All` / `Favorites` / `Scripts` / `PATH` / `Env`) |
+| `Enter` / `Shift+Enter` | Run in **tmux** window / run in **foreground** (records duration & exit code) |
+| `R` | Run with arguments (`↑`/`↓` recalls parameter history) |
+| `X` | One-key `chmod +x` fix for non-executable scripts |
+| `/` or `s` | Fuzzy search + structured filters (`@warn`, `@fav`, `@no-path`, `#tag`) |
+| `f` / `n` / `t` / `c` | Toggle favorite / edit notes / edit tags / custom launch command |
+| `a` / `D` / `T` | Create new script / move to trash / open Trash overlay |
+| `P` / `p` | Open Profiles overlay / cycle next profile |
+| `E` / `Space` / `e` / `d` | Add / toggle / edit / delete per-entry env vars |
+| `x` | Export `env.sh` + relative `bin/` symlink farm |
+| `o` / `y` | Open in `$EDITOR` (suspends TUI cleanly) / copy path to clipboard |
+| `M` / `L` | Cycle **6 built-in themes** / toggle **Language** (`zh` ↔ `en`) |
+| `?` / `q` | Help overlay / Quit |
 
-生成的 `env.sh` 是否 `source` 由你决定，shshelf 从不改你的 rc 文件。
+**Search syntax** (mix freely):
+- `dbd` — fuzzy subsequence match on names (`db-dump.sh`)
+- `@warn`, `@fav`, `@no-path`, `@script`, `@fail` — structured flag filters
+- `#backup #db` — AND-ed tag filters
 
-## 快捷键
+---
 
-| 键 | 作用 |
-|----|------|
-| `j` / `k` 或 `↑` / `↓` | 列表移动 / 预览滚动 / 选择环境变量 |
-| `h` / `l` 或 `←` / `→` | 在 列表 / 预览 / 元数据 三栏间切换焦点 |
-| `g` / `G` | 跳到首项 / 末项 |
-| `Tab` / `Shift+Tab` | 切换顶部标签页 |
-| `Enter` | 在 tmux 窗口运行（在元数据栏时编辑选中环境变量） |
-| `Shift+Enter` | 前台运行，退出后返回 |
-| `R` | 带参数运行，`↑` / `↓` 在历史参数间切换 |
-| `X` | 一键 `chmod +x` 修复选中脚本的执行权限 |
-| `f` | 收藏 / 取消收藏 |
-| `n` | 编辑备注（支持多行，`Shift+Enter` 换行） |
-| `t` | 编辑标签（中英文逗号分隔） |
-| `c` | 自定义启动命令 |
-| `E` | 添加环境变量（先输入名，再输入值） |
-| `Space` / `e` / `d` | 在元数据栏：启用/禁用、修改值、删除选中的环境变量 |
-| `a` | 在项目 `scripts/` 下新建可执行脚本（自动创建子目录与模板） |
-| `x` | 安全导出 `env.sh` |
-| `P` / `p` | 打开 profile 面板 / 直接切到下一个 profile |
-| `T` | 打开回收站面板 |
-| `D` | 把选中脚本移入回收站（可恢复） |
-| `/` 或 `s` | 搜索（见下） |
-| `r` | 重新扫描 |
-| `y` | 复制路径到剪贴板（支持 `wl-copy`/`xclip`/`xsel`/`pbcopy`） |
-| `o` | 在 `$EDITOR` 中打开（安全挂起并恢复 TUI） |
-| `M` | 循环切换内置主题（Tokyo Night / Catppuccin Mocha / Gruvbox / Nord / Dracula / Solarized Light） |
-| `L` | 切换界面语言（简体中文 / English） |
-| `?` | 帮助 |
-| `q` / `Ctrl+C` | 退出 |
+## 🔒 Security & Privacy Model
 
-### 搜索与过滤
+- **Multi-root `Guard` (`src/safety.rs`)**: Every filesystem write, atomic replace, symlink, rename, copy, or tree removal passes through `Guard`, with symlink resolution and lexical `..` normalization. Paths outside the workspace or project root are rejected.
+- **`0600` Atomic Private Writes**: `store/assets.json`, `store/index.json`, `env.sh`, `env.fish`, `aliases.sh`, `aliases.fish`, `init.sh`, `init.fish`, and all backup files are created with owner-only `0600` permissions on Unix before atomic rename.
+- **Secret Masking vs. Encryption**: Secret env vars are masked as `••••••••` in TUI, CLI lists, diffs, and toasts, and excluded from `store/index.json`. **Note**: masking + `0600` reduces local exposure but is *not* encryption at rest. For real OS-level credential storage, use `shshelf secret` (backed by Linux `secret-tool` / macOS `security`).
 
-`/` 打开搜索框，支持三种写法混用：
+---
 
-| 写法 | 含义 | 例子 |
-|------|------|------|
-| 文字 | 名称模糊匹配（子序列，fzf 风格）；备注/标签用子串匹配 | `dbd` → `db-dump.sh` |
-| `@flag` | 结构化过滤 | `@no-path` `@warn` `@fav` `@script` `@run` `@fail` |
-| `#tag` | 按标签过滤（多个标签是 AND） | `#backup` `#dev #工具` |
+## 🛠️ Configuration & Environment Variables
 
-例如 `@warn dbd` 表示"有健康问题且名字像 dbd"。`Esc` 清空搜索。
+| Variable | Description |
+|---|---|
+| `SHSHELF_WORKSPACE` | Override global workspace path (default: sibling `../shshelf-workspace`) |
+| `SHSHELF_THEME` | Override UI theme (`tokyo-night`, `catppuccin-mocha`, `gruvbox-dark`, `nord`, `dracula`, `solarized-light`) |
+| `SHSHELF_LANG` | Override UI language (`zh` or `en`) |
+| `SHSHELF_SYSTEM=1` | Include system directories (`/usr/bin`, etc.) during `$PATH` scan |
+| `SHSHELF_NERD=1` | Enable Nerd Font icons (defaults to universal Unicode symbols) |
 
-### 脚本健康检查
+---
 
-扫描时自动检查每个脚本，有问题就在列表里标 `⚠`，详情栏给出具体原因：
+## 🏗️ Project Structure
 
-- **缺执行权限** —— 按 `X` 一键修复（仍受 `Guard` 约束，只改项目内文件）。
-- **解释器不在 PATH** —— 读 shebang（含 `#!/usr/bin/env -S ...`），找不到就警告。
-- **缺少依赖** —— 脚本里写一行 `# deps: jq, ffmpeg`（也认 `# 依赖: ...`），
-  shshelf 会检查这些命令是否存在，详情栏里逐个标 ✓/✗。
-
-### 运行记录
-
-前台运行（`Shift+Enter` 或 `R` + `Shift+Enter`）会记录退出码与耗时，
-列表里显示 `✓` / `✗`，详情栏显示上次运行时间、耗时、参数和历史参数。
-tmux 后台运行时无法观察退出码，记为"▶ 运行中"而不是谎报成功。
-
-## 界面
-
-三栏布局，支持 `h` / `l`（或方向键 `←` / `→`）在三栏间切换焦点：
-
-1. **scripts**（左栏）：脚本/二进制/环境变量列表，实时标记 `✓PATH` / `✗PATH`、收藏星标、标签与首行备注。
-2. **preview**（中栏）：路径、来源、PATH 状态、rc 定义行号与源码，以及可滚动的脚本内容预览（最多 120 行带行号）。
-3. **meta**（右栏）：备注、完整启动命令、健康检查结果、运行记录、依赖、标签，以及可逐项开关/修改/删除的环境变量。
-
-顶部五个标签页：
-
-| 标签 | 内容 |
-|------|------|
-| 全部 | 所有条目，收藏置顶 |
-| 收藏 | 标星的条目 |
-| 脚本 | 项目 `scripts/` 及所有脚本文件 |
-| PATH | `$PATH` 及常见用户 bin 目录中的条目 |
-| 环境变量 | 从 rc 文件解析出的顶层 `export` 和 `alias` |
-
-## 安全边界
-
-**shshelf 不会修改工作空间与项目目录之外的任何文件。**
-
-- `~/.zshrc`、`~/.bashrc`、`.bash_profile`、`.profile` 只被**读取解析**，从不写入。
-- 所有状态（`store/assets.json`、`store/index.json`、托管脚本与 Compose 项目、回收站、备份）
-  存在**全局工作空间**里：默认是项目同级的 `../shshelf-workspace/`（可用 `$SHSHELF_WORKSPACE` 覆盖），
-  因此换目录启动也能访问同一份数据。
-- 导出的 shell 片段分别写入工作空间的 `env.sh` 与 `aliases.sh`，是否 `source` 完全由你决定。
-- 敏感信息保护：`assets.json`、`index.json`、`env.sh`、`aliases.sh` 与备份文件在 Unix 下均以 `0600` 权限原子写入；
-  标记为敏感的变量在 TUI 和 CLI 列表中默认隐藏显示为 `••••••••`（`env list --reveal` 可显式查看）。
-  > **注意**：隐藏显示与 `0600` 文件权限仅用于降低本地暴露风险，**不等于加密存储**；系统密钥环集成计划在后续版本中提供。
-- 在外部编辑器打开项目外文件时（按 `o`），会先弹出确认框。
-- 这条约束由 `src/safety.rs` 的多根 `Guard` 强制执行：所有写入都必须经过
-  `Guard::write` / `write_atomic` / `write_atomic_private` / `symlink` / `create_dir` / `remove` / `rename` / `copy` / `remove_tree`。
-  路径经符号链接解析与词法规范化（`..` 防逃逸）后，不落在允许根目录内即拒绝。
-
-## 配置
-
-### 环境变量
-
-| 变量 | 作用 |
-|------|------|
-| `SHSHELF_SYSTEM=1` | 连 `/usr/bin` 等系统目录一起扫描 |
-| `SHSHELF_NERD=1` | 启用 Nerd Font 图标（默认通用 Unicode 符号，无字体依赖） |
-| `SHSHELF_WORKSPACE=/path` | 覆盖工作空间位置（默认项目同级 `shshelf-workspace/`） |
-| `SHSHELF_THEME=<name>` | 覆盖界面主题（`tokyo-night` / `catppuccin-mocha` / `gruvbox-dark` / `nord` / `dracula` / `solarized-light`） |
-| `SHSHELF_LANG=<zh\|en>` | 覆盖界面语言（默认 `zh` 简体中文，可选 `en` English） |
-
-### CLI
-
-```
-shshelf [选项]
-shshelf <子命令> [参数...]
-
-选项:
-  -s, --scripts <DIR>   额外扫描的脚本目录（默认项目内 scripts/）
-  -C, --cwd <DIR>       运行脚本时的工作目录（默认当前目录）
-      --list            列出发现的条目后退出
-      --list-rc         打印解析出的 shell 定义后退出
-      --export-env      生成工作空间的 env.sh
-      --export-fish     生成 Fish 格式的 env.fish 与 aliases.fish
-      --export-aliases  生成工作空间的 aliases.sh
-      --profile <NAME>  配合 --export-env/--export-fish：导出指定 profile（不改保存的选择）
-  -h, --help            显示帮助
-  -V, --version         显示版本
-
-子命令:
-  asset     list|show|tag|category|fav|rm             统一管理五类资产
-  script    import|edit|rm                            导入/编辑/删除托管脚本
-  command   sync|check                                索引 PATH 命令与可用性检查
-  env       add|set|rm|list                           环境变量 CRUD（支持 --secret 与启停）
-  alias     add|set|rm|list|export                    别名 CRUD 与 aliases.sh / aliases.fish 导出
-  compose   import|services|up|stop|restart|ps|logs|rm Docker Compose 项目管理与执行
-  profile   status|diff|init                          Profile 状态同步、差异比较与 Shell 加载器
-  doctor    [--update]                                五类资产统一健康检查
-  secret    status|set|get|rm                         系统密钥环凭据管理（secret-tool / security）
-  plugin    list|run                                  发现与执行 shshelf-* 插件
-  theme     list|set                                  列出或切换内置 TUI 主题
-  lang      list|set                                  列出或切换界面语言（zh / en）
-  workspace status|reindex                            工作空间概览与索引重建
-  backup    create|list|preview|restore               手动备份、列表、预览与恢复
-```
-
-### 环境 Profiles
-
-把一整套环境变量打包成一个可切换的单元，比如 `dev` / `prod`：
-
-```
-按 P 打开面板
-  a  新建 profile（输入名字）
-  v  给选中的 profile 加变量（先输名字，再输值）
-  Enter  激活选中的 profile
-  n  停用当前 profile
-  d  删除 profile
-```
-
-切换后 `env.sh` 会自动重新生成，运行脚本时也会注入当前 profile 的变量
-（按条目单独设置的变量优先级更高，同名时覆盖 profile 的）。
-
-```bash
-./run.sh export-env --profile prod   # 一次性用指定 profile 导出
-```
-
-### 回收站
-
-删除脚本按 `D`，文件会移到工作空间的 `trash/<id>/` 而不是直接消失，
-`T` 打开面板可以 `Enter` 恢复、`d` 永久删除（会二次确认）。
-
-只有项目 `scripts/` 下的文件能删除——PATH 里的系统二进制和符号链接不在
-shshelf 的管理范围内，按 `D` 会直接拒绝。恢复时如果原路径已被别的文件占用，
-会报错而不是覆盖。超过 30 天的回收站条目在启动时自动清理。
-
-## 开发
-
-工具链装在项目的 `.toolchain/` 下（不污染系统 `~/.cargo`、`~/.rustup`），
-通过 `run.sh` 注入环境变量：
-
-```bash
-./run.sh test      # 运行单元测试
-./run.sh build     # release 构建
-./run.sh clean     # 清理 target/
-```
-
-> `.cargo/config.toml` 配置的是国内 crates.io 镜像（rsproxy），
-> 已加入 `.gitignore`，不会进仓库。克隆后如需加速可自行创建。
-
-### 项目结构
-
-```
+```text
 src/
-├── main.rs     # 参数解析与入口分发
-├── cli.rs      # 统一资产管理与工作空间 CLI 子命令
-├── app.rs      # 应用状态、筛选、导航、profiles、回收站动作
-├── ui.rs       # 纯只读 TUI 渲染（三栏 + 弹窗 + profiles/回收站面板）
-├── event.rs    # 键盘事件、动作分发与终端挂起/恢复
-├── model.rs    # 条目模型、扫描、健康检查、模糊匹配
-├── rcfile.rs   # shell rc 文件只读解析
-├── launch.rs   # tmux / 前台执行 / 编辑器
-├── ops.rs      # env.sh / env.fish / init.sh / init.fish 与 bin/ 软链农场导出、回收站操作
-├── plugins.rs  # 轻量可执行插件（shshelf-*）发现与执行
-├── core/       # 资产模型（asset）、适配器（convert）、查询（query）、健康检查（health）、脱敏（secret）、系统密钥环（keyring）
-├── assets/     # 五类资产管理（scripts / commands / environment / aliases / compose）
-├── storage/    # 全局工作空间（workspace）、JSON 仓库（repository）、索引（index）、备份恢复（backup）、迁移（migration）
-└── safety.rs   # 写入边界（多根 Guard + 0600 原子私有写入）
+├── main.rs        # CLI flags & entrypoint
+├── cli.rs         # Unified CLI subcommands (asset/script/command/env/alias/compose/profile/doctor/secret/plugin/theme/lang/workspace/backup)
+├── app.rs         # App state machine, filtering, navigation, profiles, trash
+├── ui.rs          # Pure read-only 3-pane TUI rendering
+├── event.rs       # Keyboard/mouse event loop & terminal suspend/restore
+├── theme.rs       # 6 built-in color themes
+├── i18n.rs        # Simplified Chinese & English localization
+├── model.rs       # Scanning, shebang/# deps parsing, health checks, fuzzy scoring
+├── rcfile.rs      # Read-only ~/.zshrc & ~/.bashrc parser
+├── launch.rs      # Command builder, tmux / foreground runner, $EDITOR launcher
+├── ops.rs         # env.sh/env.fish/init.sh/init.fish export, bin/ link farm, trash ops
+├── plugins.rs     # Executable shshelf-* plugin discovery & runner
+├── safety.rs      # Multi-root Guard & atomic 0600 writes
+├── core/          # Unified Asset model, adapter, query, doctor health, secret & OS keyring
+├── assets/        # Domain managers for Scripts, Commands, Environment, Aliases, Compose
+└── storage/       # Global Workspace, JsonRepository, AssetIndex, Backup/Restore, Migration
 tests/
-└── integration_cli.rs  # 端到端二进制与 bash/zsh Shell 集成测试
+└── integration_cli.rs  # End-to-end binary & bash/zsh shell integration tests
 ```
 
-## 贡献
+---
 
-欢迎 issue 和 PR。提交前请确保：
+## 🤝 Contributing & License
+
+Issues and PRs are welcome! Before submitting, please make sure all four CI gates pass:
 
 ```bash
-cargo fmt --all
-cargo clippy --all-targets
-cargo test
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+cargo build --release
 ```
 
-改动涉及写入逻辑时，请补充或更新 `src/safety.rs` 的边界测试。
+Licensed under the [MIT License](LICENSE).
 
-## 许可证
+---
+---
 
-[MIT](LICENSE)
+<a id="简体中文"></a>
+
+# ◆ shshelf（简体中文）
+
+> 终端里的**个人开发者环境管理器** — 用一个极速、克制的 Rust TUI & CLI，把脚本、`$PATH` 命令、环境变量、Shell 别名和 Docker Compose 项目统一收纳进全局工作空间，并且**绝不修改你的 `~/.zshrc` 或 `~/.bashrc`**。
+
+[↑ 返回英文文档](#english)
+
+## ✨ 为什么做 `shshelf`？
+
+日常开发里，脚本散落在 `~/.local/bin`、`~/go/bin` 和各个项目目录下，`~/.zshrc` 里越堆越长的 `export` 和 `alias`，加上本地常用的 Docker Compose 编排目录——过两个月自己都忘了有哪些、加没加 PATH、依赖齐不齐、该怎么启动。
+
+**`shshelf`** 提供了一套 **Yazi 风格三栏终端界面** + **完整 CLI 子命令**，用一个全局工作空间统一管理所有个人环境资产：
+
+- 🛡️ **绝不污染系统配置**：`~/.zshrc`、`~/.bashrc` 只读不写；所有写入均受 `Guard` 多根边界强制约束，敏感数据与导出文件在 Unix 下以 **`0600`** 权限原子落盘。
+- 📦 **五类核心资产统一管理**：**Scripts（脚本）**、**Commands（命令）**、**Environment（环境变量）**、**Aliases（别名）**、**Docker Compose** 共用同一套模型、分类、标签与搜索。
+- 🎨 **内置 6 套主题 + 中英文双语**：界面内按 `M` 一键切换 6 套经典主题（`Tokyo Night` / `Catppuccin Mocha` / `Gruvbox Dark` / `Nord` / `Dracula` / `Solarized Light`）；按 `L` 一键切换 **简体中文 / English**。
+- 🩺 **五类资产统一健康检查（`doctor`）**：缺执行权限（`X` 一键修复）、解释器不在 PATH、`# deps:` 依赖缺失、无效别名/变量、Compose 配置缺失，一眼诊断。
+- 🔄 **备份、预览与安全恢复**：支持手动快照、备份列表、恢复差异预览校验，恢复前自动生成 `pre-restore` 保护备份；支持旧版数据自动迁移。
+- 🐚 **原生多 Shell 集成**：同时支持 **Bash**、**Zsh** 与 **Fish**，生成 `init.sh` / `init.fish` 统一加载器与无扩展名 `bin/` 软链农场，并区分「目标 Profile」与「当前终端已加载 Profile」。
+
+---
+
+## 🧩 五类核心资产
+
+| 图标 | 资产类型 | 管理边界 | 核心能力 |
+|:---:|---|---|---|
+| 📜 | **Scripts（脚本）** | 托管 / 索引 | 新建、复制/移动导入、编辑、回收站与恢复、首行 `#` 注释自动提取备注、健康检查、tmux/前台运行与参数历史 |
+| ⚙️ | **Commands（命令）** | 只索引不托管 | 扫描 `$PATH` 并按规范路径去重、可用性检查、`--version` 探测（绝不复制或删除系统二进制） |
+| 🔐 | **Environment（环境变量）** | 托管 | CRUD、命名 Profile（`dev`/`prod`）、`profile diff` 差异对比、目标/已加载状态检查、敏感值脱敏（`••••••••`）、可选系统密钥环 |
+| ⚡ | **Aliases（别名）** | 托管 | CRUD、支持 `sh` / `bash` / `zsh` / `fish` 区分，单独导出 `aliases.sh` 与 `aliases.fish`（带 Shell 条件守卫） |
+| 🐳 | **Docker Compose** | 托管 | 完整项目目录导入（拒绝符号链接逃逸）、零依赖 YAML 服务列表解析、`up` / `stop` / `restart` / `ps` / `logs` 执行 |
+
+---
+
+## 📦 安装
+
+### 预编译二进制（推荐）
+
+前往 [GitHub Releases](https://github.com/sh1j13/shshelf/releases) 下载对应平台归档包：
+
+| 平台 | 文件名 |
+|---|---|
+| Linux x86_64（静态 musl） | `shshelf-x86_64-unknown-linux-musl.tar.gz` |
+| Linux aarch64（静态 musl） | `shshelf-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Intel | `shshelf-x86_64-apple-darwin.tar.gz` |
+| macOS Apple Silicon | `shshelf-aarch64-apple-darwin.tar.gz` |
+
+```bash
+sha256sum -c shshelf-<target>.tar.gz.sha256   # macOS 使用 shasum -a 256 -c
+tar -xzf shshelf-<target>.tar.gz
+install -m 755 shshelf ~/.local/bin/shshelf
+```
+
+> Linux 发行版为 **musl 静态链接**，不依赖 glibc 版本，Fedora / Ubuntu / Arch / Debian / Alpine 均可直接运行。
+
+### 从源码编译
+
+需要 **Rust 1.85+**（Edition 2024）：
+
+```bash
+git clone https://github.com/sh1j13/shshelf.git
+cd shshelf
+cargo build --release
+install -m 755 target/release/shshelf ~/.local/bin/shshelf
+```
+
+---
+
+## 🚀 快速开始
+
+### 启动 TUI
+
+```bash
+shshelf                                  # 启动三栏 TUI（默认简体中文 + Tokyo Night）
+SHSHELF_THEME=gruvbox-dark shshelf       # 指定主题启动
+SHSHELF_LANG=en shshelf                  # 以英文界面启动
+```
+
+### 常用 CLI 命令
+
+```bash
+# 1. 五类资产管理
+shshelf script import ./deploy.sh --category ops --tags ci
+shshelf env add API_TOKEN s3cr3t --profile prod --secret
+shshelf env list                          # 敏感变量默认隐藏为 ••••••••（--reveal 显示明文）
+shshelf alias add gs "git status" --shell zsh
+shshelf compose import ./nginx-stack --category infra
+shshelf compose services nginx-stack
+shshelf compose up nginx-stack
+
+# 2. Profiles、差异对比与多 Shell 集成（Bash / Zsh / Fish）
+shshelf profile diff dev prod             # 对比两套 profile 的变量差异
+shshelf profile init                      # 生成 init.sh 与 init.fish 统一加载器
+shshelf profile status                    # 对比工作空间目标 Profile 与终端已加载 Profile
+shshelf --export-env                      # 导出 env.sh 与 bin/ 无扩展名软链农场
+shshelf alias export                      # 单独导出 aliases.sh
+shshelf --export-fish                     # 导出 Fish 专用的 env.fish 与 aliases.fish
+
+# 3. 诊断、备份恢复、主题、语言、系统密钥环与插件
+shshelf doctor --update                   # 五类资产统一健康检查并更新状态
+shshelf backup create --label before-ops  # 创建带清单的手动备份
+shshelf backup preview <backup-id>        # 恢复前差异预览与完整性校验
+shshelf backup restore <backup-id> --yes  # 恢复（自动先创建 pre-restore 保护备份）
+shshelf theme list && shshelf theme set nord
+shshelf lang list  && shshelf lang set zh
+shshelf secret status                     # 检测系统密钥环（Linux secret-tool / macOS security）
+shshelf plugin list                       # 发现 <workspace>/plugins/shshelf-* 与 PATH 插件
+```
+
+### 接入你的 Shell（完全自主可控）
+
+`shshelf` 从不自动修改你的 rc 文件。如需在终端生效，手动添加**一行**即可：
+
+```bash
+# ~/.zshrc 或 ~/.bashrc
+source /你的工作空间路径/shshelf-workspace/init.sh
+```
+
+```fish
+# ~/.config/fish/config.fish
+source /你的工作空间路径/shshelf-workspace/init.fish
+```
+
+之后在终端内随时执行 `shshelf-reload` 即可重载最新环境与别名。
+
+---
+
+## ⌨️ TUI 快捷键与搜索
+
+| 快捷键 | 作用 |
+|---|---|
+| `j` / `k` 或 `↑` / `↓` | 列表移动 / 预览滚动 / 选择环境变量 |
+| `h` / `l` 或 `←` / `→` | 在 **列表 / 预览 / 元数据** 三栏间切换焦点 |
+| `Tab` / `Shift+Tab` | 切换顶部标签页（全部 / 收藏 / 脚本 / PATH / 环境变量） |
+| `Enter` / `Shift+Enter` | 在 **tmux** 新窗口运行 / **前台运行**（记录耗时与退出码） |
+| `R` | 带参数运行（`↑`/`↓` 调出历史参数） |
+| `X` | 一键 `chmod +x` 修复脚本执行权限 |
+| `/` 或 `s` | 模糊搜索 + `@flag` 结构化过滤（`@warn` `@fav` `@no-path`）+ `#标签` |
+| `f` / `n` / `t` / `c` | 收藏 / 编辑多行备注 / 编辑标签 / 自定义启动命令 |
+| `a` / `D` / `T` | 新建脚本 / 移入回收站 / 打开回收站面板（30 天自动清理） |
+| `P` / `p` | 打开 Profile 面板 / 快速切换到下一个 Profile |
+| `E` / `Space` / `e` / `d` | 新增 / 开关 / 修改 / 删除当前条目的环境变量 |
+| `x` | 导出 `env.sh` 与相对路径 `bin/` 软链农场 |
+| `o` / `y` | 用 `$EDITOR` 打开（安全挂起恢复 TUI） / 复制路径到剪贴板 |
+| `M` / `L` | 循环切换 **6 套内置主题** / 切换 **简体中文 ↔ English** |
+| `?` / `q` | 帮助弹窗 / 退出 |
+
+---
+
+## 🔒 安全边界与隐私说明
+
+- **多根 `Guard` 强制保护（`src/safety.rs`）**：所有写文件、原子替换、建软链、移动、复制与删除目录操作必须经过 `Guard`，经过符号链接解析与 `..` 词法规范化，任何越界路径都会被直接拒绝。
+- **Unix `0600` 原子私有写入**：`store/assets.json`、`store/index.json`、`env.sh`、`env.fish`、`aliases.sh`、`aliases.fish`、`init.sh`、`init.fish` 及所有备份文件在创建阶段即设为 `0600` 仅属主可读写，随后原子替换。
+- **脱敏显示与系统密钥环**：敏感变量在 TUI、CLI 列表、Profile Diff 与 Toast 中默认显示为 `••••••••`，且不会写入 `store/index.json`。
+  > **透明说明**：隐藏显示与 `0600` 文件权限用于降低本地暴露风险，**不等于加密存储**。需要操作系统级加密凭据存储时，可使用 `shshelf secret`（接入 Linux `secret-tool` / macOS `security`）。
+
+---
+
+## ⚙️ 环境变量配置
+
+| 环境变量 | 说明 |
+|---|---|
+| `SHSHELF_WORKSPACE` | 覆盖全局工作空间路径（默认项目同级 `../shshelf-workspace`） |
+| `SHSHELF_THEME` | 覆盖内置主题（`tokyo-night` / `catppuccin-mocha` / `gruvbox-dark` / `nord` / `dracula` / `solarized-light`） |
+| `SHSHELF_LANG` | 覆盖界面语言（`zh` 简体中文 / `en` English） |
+| `SHSHELF_SYSTEM=1` | 扫描 `$PATH` 时一并包含 `/usr/bin` 等系统目录 |
+| `SHSHELF_NERD=1` | 启用 Nerd Font 图标（默认通用 Unicode 符号，无字体依赖） |
+
+---
+
+## 🤝 参与贡献 & 许可证
+
+欢迎提交 Issue 和 Pull Request！提交前请确保四道 CI 门禁全部通过：
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test --all-targets
+cargo build --release
+```
+
+本项目基于 [MIT License](LICENSE) 开源。
