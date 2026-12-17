@@ -395,9 +395,38 @@ pub struct RunRecord {
     pub log: Option<String>,
 }
 
+/// Unified execution state across CLI and TUI.
+///
+/// A detached tmux launch has no observable exit code (`exit_code == None`) and
+/// is represented as [`RunStatus::Running`], never as success.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStatus {
+    Running,
+    Succeeded,
+    Failed(i32),
+}
+
+impl RunStatus {
+    pub fn from_exit_code(exit_code: Option<i32>) -> Self {
+        match exit_code {
+            Some(0) => RunStatus::Succeeded,
+            Some(code) => RunStatus::Failed(code),
+            None => RunStatus::Running,
+        }
+    }
+
+    pub fn is_ok(self) -> bool {
+        matches!(self, RunStatus::Succeeded)
+    }
+}
+
 impl RunRecord {
+    pub fn status(&self) -> RunStatus {
+        RunStatus::from_exit_code(self.exit_code)
+    }
+
     pub fn ok(&self) -> bool {
-        self.exit_code == Some(0)
+        self.status().is_ok()
     }
 }
 

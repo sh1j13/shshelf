@@ -205,6 +205,26 @@ pub fn restore_backup(workspace: &Workspace, backup_id: &str) -> anyhow::Result<
     let restored_profiles = restored.profiles.len();
     JsonRepository::new().save(workspace, &restored)?;
 
+    // Post-restore integrity verification: reload both assets.json and
+    // index.json and confirm they match the restored snapshot.
+    let verified = JsonRepository::new().load(workspace)?;
+    if verified.assets.len() != restored_assets {
+        anyhow::bail!(
+            "恢复后完整性校验失败：期望 {} 项资产，实际读取到 {} 项",
+            restored_assets,
+            verified.assets.len()
+        );
+    }
+    if let Some(idx) = crate::storage::index::load_index(workspace)? {
+        if idx.total_assets != restored_assets {
+            anyhow::bail!(
+                "恢复后索引一致性校验失败：索引 {} 项 vs 数据 {} 项",
+                idx.total_assets,
+                restored_assets
+            );
+        }
+    }
+
     Ok(RestoreResult {
         backup_id: backup_id.to_string(),
         pre_restore_backup_id,
@@ -486,5 +506,29 @@ mod tests {
         // Current data must remain intact.
         let still_ok = repo.load(&ws.0).unwrap();
         assert!(still_ok.asset(&AssetId::alias("sh", "gs")).is_some());
+    }
+
+    #[test]
+    fn incompatible_future_schema_backup_is_rejected_without_touching_state() {
+        let ws = TempWs::new("future-schema");
+        let repo = JsonRepository::new();
+        let mut data = WorkspaceData::new();
+        data.create_asset(alias_asset("gs", "git status")).unwrap();
+        repo.save(&ws.0, &data).unwrap();
+
+        let future_dir = ws.0.backups_dir().join("200-future");
+        ws.0.guard()
+            .write(
+                &future_dir.join("assets.json"),
+                br#"{"schema_version": 999, "assets": {}}"#,
+            )
+            .unwrap();
+
+        let err = restore_backup(&ws.0, "200-future").unwrap_err();
+        assert!(err.to_string().contains("999"));
+        let still_ok = repo.load(&ws.0).unwrap();
+        assert!(still_ok.asset(&AssetId::alias("sh", "gs")).is_some());
+        let idx = crate::storage::index::load_index(&ws.0).unwrap().unwrap();
+        assert_eq!(idx.total_assets, 1);
     }
 }

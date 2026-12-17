@@ -177,31 +177,61 @@ pub fn import_compose_project(
     let canonical_src =
         std::fs::canonicalize(source_dir).map_err(|e| anyhow::anyhow!("解析源目录失败: {e}"))?;
     let guard = workspace.guard();
-    copy_dir_guarded(&guard, &canonical_src, &canonical_src, &dest_dir)?;
 
-    let canonical_dest = std::fs::canonicalize(&dest_dir).unwrap_or(dest_dir);
-    let services = collect_services(&canonical_dest, &compose_files);
+    // Stage the entire directory tree in a hidden temporary sibling directory
+    // first so any failure mid-copy rolls back cleanly without leaving a
+    // half-imported project behind.
+    static STAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = STAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staging_dir = workspace
+        .compose_dir()
+        .join(format!(".staging-{name}-{}-{seq}", std::process::id()));
 
-    let mut asset = Asset::new(
-        AssetId::compose(&canonical_dest),
-        name.clone(),
-        AssetData::Compose(ComposeData {
-            project_name: name,
-            project_path: canonical_dest,
-            compose_files,
-            services,
-        }),
-    );
-    asset.category = category.unwrap_or_default().trim().to_string();
-    asset.tags = tags
-        .into_iter()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .collect();
-    asset.managed = true;
-    asset.status = AssetStatus::Ready;
+    let staged = (|| -> anyhow::Result<Asset> {
+        copy_dir_guarded(&guard, &canonical_src, &canonical_src, &staging_dir)?;
+        let staged_files = find_compose_files(&staging_dir);
+        if staged_files.is_empty() {
+            anyhow::bail!("导入校验失败：暂存目录中缺少 Compose 配置文件");
+        }
+        let services = collect_services(&staging_dir, &staged_files);
 
-    Ok(data.create_asset(asset)?.clone())
+        guard
+            .rename(&staging_dir, &dest_dir)
+            .map_err(|d| anyhow::anyhow!("提交 Compose 目录失败: {d}"))?;
+
+        let canonical_dest = std::fs::canonicalize(&dest_dir).unwrap_or_else(|_| dest_dir.clone());
+        let mut asset = Asset::new(
+            AssetId::compose(&canonical_dest),
+            name.clone(),
+            AssetData::Compose(ComposeData {
+                project_name: name.clone(),
+                project_path: canonical_dest,
+                compose_files: staged_files,
+                services,
+            }),
+        );
+        asset.category = category.unwrap_or_default().trim().to_string();
+        asset.tags = tags
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        asset.managed = true;
+        asset.status = AssetStatus::Ready;
+
+        match data.create_asset(asset) {
+            Ok(created) => Ok(created.clone()),
+            Err(e) => {
+                let _ = guard.remove_tree(&dest_dir);
+                Err(e)
+            }
+        }
+    })();
+
+    if staged.is_err() {
+        let _ = guard.remove_tree(&staging_dir);
+    }
+    staged
 }
 
 fn validate_project_name(raw: &str) -> anyhow::Result<String> {
@@ -257,9 +287,15 @@ fn copy_dir_guarded(
             copy_dir_guarded(guard, root_src, &src_path, &dest_path)?;
         } else if meta.is_file() {
             let bytes = std::fs::read(&src_path)?;
-            guard
-                .write(&dest_path, &bytes)
-                .map_err(|d| anyhow::anyhow!("写入 Compose 文件失败: {d}"))?;
+            let is_env_file =
+                file_name == ".env" || file_name.to_string_lossy().starts_with(".env.");
+            let write_res = if is_env_file {
+                // Keep .env files owner-only (0600) so secrets are never widened.
+                guard.write_atomic_private(&dest_path, &bytes)
+            } else {
+                guard.write(&dest_path, &bytes)
+            };
+            write_res.map_err(|d| anyhow::anyhow!("写入 Compose 文件失败: {d}"))?;
         }
     }
     Ok(())
@@ -731,6 +767,13 @@ networks:
         let err =
             import_compose_project(&tmp.ws, &mut data, &tmp.src, None, None, vec![]).unwrap_err();
         assert!(err.to_string().contains("符号链接"));
+        // Rollback verification (REL-03): neither target dir nor staging dir may remain.
+        assert!(!tmp.ws.compose_dir().join("nginx-stack").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(tmp.ws.compose_dir())
+            .unwrap()
+            .flatten()
+            .collect();
+        assert!(leftovers.is_empty(), "staging directory must be cleaned up");
     }
 
     #[test]

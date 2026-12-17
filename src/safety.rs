@@ -1432,4 +1432,71 @@ mod tests {
             "TOCTOU race must never alter outside victim permissions"
         );
     }
+
+    /// REL-01: atomic write into a read-only directory must fail cleanly
+    /// without corrupting an existing file or leaving `.tmp-*` files behind.
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_in_readonly_dir_preserves_existing_file_and_leaves_no_tmp() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_root("ro-dir");
+        let dir = root.join("store");
+        let file = dir.join("assets.json");
+        let g = Guard::new(root.to_path_buf());
+        g.write_atomic_private(&file, b"{\"ok\":true}").unwrap();
+
+        // Make parent read-only (0500) so creating a sibling temp file fails.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let res = g.write_atomic_private(&file, b"{\"corrupted\":true}");
+        // Restore write permission immediately so TempRoot::drop can clean up.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(res.is_err(), "write into 0500 dir must fail for non-root");
+            assert_eq!(std::fs::read(&file).unwrap(), b"{\"ok\":true}");
+        }
+        let entries: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["assets.json"]);
+    }
+
+    /// REL-01: concurrent atomic writers + readers always observe complete,
+    /// valid JSON payloads (never torn or truncated writes).
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_atomic_writes_never_expose_truncated_json() {
+        let root = tmp_root("concurrent-atomic");
+        let file = root.join("store/assets.json");
+        let g = Guard::new(root.to_path_buf());
+        let payload_a = format!("{{\"v\":\"{}\"}}", "A".repeat(4096));
+        let payload_b = format!("{{\"v\":\"{}\"}}", "B".repeat(4096));
+        g.write_atomic_private(&file, payload_a.as_bytes()).unwrap();
+
+        let file_r = file.clone();
+        let root_w = root.to_path_buf();
+        let payload_b_clone = payload_b.clone();
+        let writer = std::thread::spawn(move || {
+            let gw = Guard::new(root_w);
+            for i in 0..80 {
+                let data = if i % 2 == 0 {
+                    payload_a.as_bytes()
+                } else {
+                    payload_b_clone.as_bytes()
+                };
+                gw.write_atomic_private(&file, data).unwrap();
+            }
+        });
+
+        for _ in 0..160 {
+            let raw = std::fs::read_to_string(&file_r).unwrap();
+            let parsed: serde_json::Value =
+                serde_json::from_str(&raw).expect("atomic write must never be torn");
+            let v = parsed["v"].as_str().unwrap();
+            assert_eq!(v.len(), 4096);
+        }
+        writer.join().unwrap();
+    }
 }
