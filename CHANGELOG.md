@@ -4,6 +4,26 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-17
+
+**Security Hardening & Reliability** 正式版本（Sprint 09–13）：全面加固 Secret、文件系统 Guard、文件权限、插件与 Compose 安全，提升异常恢复可靠性并扩展跨平台与多 Shell CI 验证。
+
+### Security
+
+- **Secret 输入与 macOS Keychain 加固（SEC-01 / SEC-02）**：`shshelf secret set <key>` 禁止命令行位置参数明文传值，改为终端无回显输入或 `--stdin` 管道，新增 `SecretString` 与 `zeroize_bytes` 内存清零；macOS 后端改为 `security -i` stdin 批处理模式，明文不进入子进程 argv。
+- **Guard TOCTOU 加固（SEC-03）**：Unix 下全部 9 项 `Guard` 写入/权限/删除/移动/复制/软链/删树操作重构为基于授权根目录 fd 的 `openat(..., O_DIRECTORY | O_NOFOLLOW)` 与 `*at`/`fchmod` 系统调用，附多线程并发软链替换攻击测试。
+- **文件权限最小化（SEC-04）**：`Guard::set_executable` 由 `| 0o755` 改为仅添加属主执行位 `| 0o100`，不再意外扩大 group/other 权限。
+- **插件信任与防替换（SEC-05）**：内置纯 Rust SHA-256 校验，首次运行陌生插件或路径/内容变更时要求确认（非交互需 `--trust`），执行前二次校验防替换，并记录执行历史（`shshelf plugin history`）。
+- **Compose 静态风险提示（SEC-06）**：新增 `shshelf compose check` 与 `compose up` 执行前静态风险扫描（`privileged`、`docker.sock`、敏感宿主机挂载、`network_mode: host`、明文敏感 env），高风险配置需确认或 `--yes`。
+- **`secret://` 引用联动（SEC-07）**：支持 `secret://<key>` / `secret://<profile>:<key>` 引用，`env.sh`/`env.fish` 生成运行时按需密钥环拉取，明文不落盘，解析失败明确报错绝不静默为空。
+
+### Added & Improved
+
+- **可靠性（Sprint 10）**：Compose 导入改为隐藏暂存目录 + 校验后原子 `rename` 提交（失败自动回滚，`.env` 保持 `0600`）；Backup/Restore 增加恢复后数据与索引一致性复检；补充只读目录与并发原子写入测试；统一 `RunStatus` 语义。
+- **跨平台与多 Shell CI（Sprint 11）**：`.github/workflows/ci.yml` 扩展为 `ubuntu-latest`（含 `zsh` + `fish` 真实集成测试）+ `macos-latest` 双平台矩阵；补充极端终端尺寸 resize 渲染测试。
+- **用户体验与文档（Sprint 12–13）**：`shshelf doctor` 输出逐条可操作修复建议；新增 `shshelf workspace init` 首次初始化引导；新增 `SECURITY.md`。
+- 单元测试 134 → 147，集成测试 4 组（含真实 Bash / Zsh / Fish 集成测试），总计 151 个测试全绿。
+
 ## [1.3.1] - 2026-12-17
 
 ### Fixed

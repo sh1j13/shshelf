@@ -1455,7 +1455,7 @@ mod tests {
             app.data.lang = lang.id().to_string();
             for theme in crate::theme::ALL {
                 app.data.theme = theme.id.to_string();
-                for (w, h) in [(20, 8), (40, 12), (100, 30)] {
+                for (w, h) in [(16, 6), (20, 8), (40, 12), (100, 30), (16, 6), (80, 24)] {
                     let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
                     for mode in &modes {
                         app.mode = mode.clone();

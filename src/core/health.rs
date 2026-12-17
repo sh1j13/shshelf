@@ -9,7 +9,7 @@ use crate::core::asset::{
 use crate::model::{Exists, check_health, is_executable, is_valid_env_key};
 use crate::storage::repository::WorkspaceData;
 
-/// Diagnostic result for a single asset.
+/// Diagnostic result for a single asset, including actionable remediation hints.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetCheck {
     pub id: AssetId,
@@ -17,6 +17,7 @@ pub struct AssetCheck {
     pub asset_type: AssetType,
     pub status: AssetStatus,
     pub issues: Vec<String>,
+    pub suggestions: Vec<String>,
 }
 
 /// Summary report across all checked assets.
@@ -32,10 +33,15 @@ pub struct DoctorReport {
 /// Check a single asset against its type-specific health rules.
 pub fn check_asset(asset: &Asset, exists: &dyn Exists) -> AssetCheck {
     let mut issues = Vec::new();
+    let mut suggestions = Vec::new();
     let status = match &asset.data {
         AssetData::Script(s) => {
             if !s.file_path.is_file() {
                 issues.push(format!("脚本文件不存在: {}", s.file_path.display()));
+                suggestions.push(format!(
+                    "手动检查路径或执行 `shshelf asset rm {}` 清理失效记录",
+                    asset.id
+                ));
                 AssetStatus::Unavailable
             } else {
                 let exec = std::fs::metadata(&s.file_path)
@@ -43,13 +49,17 @@ pub fn check_asset(asset: &Asset, exists: &dyn Exists) -> AssetCheck {
                     .unwrap_or(false);
                 let h = check_health(&s.file_path, exec, exists);
                 if h.not_executable {
-                    issues.push("缺少执行权限（chmod +x）".to_string());
+                    issues.push("缺少执行权限（chmod u+x）".to_string());
+                    suggestions
+                        .push("可在 TUI 中选中该脚本按 X 一键修复（仅添加属主执行位）".to_string());
                 }
                 if let Some(ref interp) = h.missing_interpreter {
                     issues.push(format!("缺少解释器: {interp}"));
+                    suggestions.push(format!("手动安装解释器 `{interp}` 或修改脚本 shebang"));
                 }
                 if !h.missing_deps.is_empty() {
                     issues.push(format!("缺少依赖命令: {}", h.missing_deps.join(", ")));
+                    suggestions.push(format!("手动安装依赖: {}", h.missing_deps.join(", ")));
                 }
                 if issues.is_empty() {
                     AssetStatus::Ready
@@ -67,15 +77,26 @@ pub fn check_asset(asset: &Asset, exists: &dyn Exists) -> AssetCheck {
                 AssetStatus::Ready
             } else {
                 issues.push(format!("命令不可用: {}", c.executable_path.display()));
+                suggestions.push(
+                    "手动确认对应软件包是否仍安装，或运行 `shshelf command sync` 刷新索引"
+                        .to_string(),
+                );
                 AssetStatus::Unavailable
             }
         }
         AssetData::Environment(e) => {
             if !is_valid_env_key(&e.key) {
                 issues.push(format!("无效的环境变量名: {}", e.key));
+                suggestions.push(
+                    "变量名需符合 POSIX 规范（字母/下划线开头，仅含字母数字下划线）".to_string(),
+                );
                 AssetStatus::Unavailable
             } else if !e.enabled {
                 issues.push("已停用".to_string());
+                suggestions.push(format!(
+                    "如需启用，运行 `shshelf env set {} --profile {} --enable`",
+                    e.key, e.profile_id
+                ));
                 AssetStatus::Warning
             } else {
                 AssetStatus::Ready
@@ -84,21 +105,32 @@ pub fn check_asset(asset: &Asset, exists: &dyn Exists) -> AssetCheck {
         AssetData::Alias(al) => {
             if !is_valid_alias_name(&al.alias_name) {
                 issues.push(format!("无效的别名名称: {}", al.alias_name));
+                suggestions.push("请移除别名名称中的空格或特殊符号".to_string());
                 AssetStatus::Unavailable
             } else if al.command.trim().is_empty() {
                 issues.push("别名命令为空".to_string());
+                suggestions.push(format!(
+                    "运行 `shshelf alias set {} <command>` 补充命令",
+                    al.alias_name
+                ));
                 AssetStatus::Unavailable
             } else if let Err(msg) = normalize_alias_shell(&al.shell) {
                 issues.push(msg);
+                suggestions.push("Shell 类型仅支持 sh / bash / zsh / fish".to_string());
                 AssetStatus::Unavailable
             } else {
                 if let Some(target_cmd) = first_command_token(&al.command) {
                     if !is_shell_builtin(target_cmd) && !exists.exists(target_cmd) {
                         issues.push(format!("目标命令不在 PATH 中: {target_cmd}"));
+                        suggestions.push(format!("手动安装 `{target_cmd}` 或检查别名命令拼写"));
                     }
                 }
                 if !al.enabled {
                     issues.push("已停用".to_string());
+                    suggestions.push(format!(
+                        "如需启用，运行 `shshelf alias set {} --enable`",
+                        al.alias_name
+                    ));
                 }
                 if issues.is_empty() {
                     AssetStatus::Ready
@@ -110,6 +142,10 @@ pub fn check_asset(asset: &Asset, exists: &dyn Exists) -> AssetCheck {
         AssetData::Compose(c) => {
             if !c.project_path.is_dir() {
                 issues.push(format!("项目目录不存在: {}", c.project_path.display()));
+                suggestions.push(format!(
+                    "手动检查目录或执行 `shshelf compose rm {}` 清理记录",
+                    c.project_name
+                ));
                 AssetStatus::Unavailable
             } else {
                 for f in &c.compose_files {
@@ -120,6 +156,7 @@ pub fn check_asset(asset: &Asset, exists: &dyn Exists) -> AssetCheck {
                     };
                     if !full.is_file() {
                         issues.push(format!("缺少 Compose 文件: {}", f.display()));
+                        suggestions.push("手动确认 Compose 配置文件是否存在".to_string());
                     }
                 }
                 if c.compose_files.is_empty() {
@@ -127,6 +164,7 @@ pub fn check_asset(asset: &Asset, exists: &dyn Exists) -> AssetCheck {
                 }
                 if !exists.exists("docker") && !exists.exists("docker-compose") {
                     issues.push("未检测到 docker / docker-compose 命令".to_string());
+                    suggestions.push("手动安装 Docker 与 Docker Compose 插件".to_string());
                 }
                 if issues.is_empty() {
                     AssetStatus::Ready
@@ -143,6 +181,7 @@ pub fn check_asset(asset: &Asset, exists: &dyn Exists) -> AssetCheck {
         asset_type: asset.asset_type(),
         status,
         issues,
+        suggestions,
     }
 }
 

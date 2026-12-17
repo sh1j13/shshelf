@@ -1007,7 +1007,33 @@ fn cmd_workspace(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
     let sub = args.first().map(String::as_str).unwrap_or("status");
     match sub {
         "-h" | "--help" | "help" => {
-            println!("用法:\n  shshelf workspace status\n  shshelf workspace reindex");
+            println!(
+                "用法:\n  shshelf workspace init\n  shshelf workspace status\n  shshelf workspace reindex"
+            );
+            Ok(())
+        }
+        "init" => {
+            workspace.init()?;
+            let _ = load_repo(workspace)?;
+            let (init_sh, init_fish) = crate::ops::export_shell_init(workspace)?;
+            println!("✓ 全局工作空间已就绪: {}", workspace.display());
+            println!("  资产边界说明:");
+            println!(
+                "    - Managed（托管）: 导入的脚本、环境变量、别名与 Compose 项目保存在工作空间内"
+            );
+            println!(
+                "    - Indexed（索引）: $PATH 系统命令与 ~/.zshrc 等仅只读索引，绝不复制或修改"
+            );
+            println!("  Shell 加载器已生成（shshelf 不会自动修改你的 rc 文件）：");
+            println!(
+                "    Bash / Zsh: source {}",
+                shell_quote(&init_sh.display().to_string())
+            );
+            println!(
+                "    Fish:       source {}",
+                shell_quote(&init_fish.display().to_string())
+            );
+            println!("  下一步: 直接运行 `shshelf` 启动 TUI（按 ? 查看帮助，M 换主题，L 切语言）");
             Ok(())
         }
         "status" => {
@@ -1278,6 +1304,9 @@ fn cmd_doctor(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
                 item.name,
                 item.issues.join("; ")
             );
+            for tip in &item.suggestions {
+                println!("      建议: {tip}");
+            }
         }
     }
     Ok(())

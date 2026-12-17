@@ -191,9 +191,10 @@ Reload anytime in-place with `shshelf-reload`.
 
 ## 🔒 Security & Privacy Model
 
-- **Multi-root `Guard` (`src/safety.rs`)**: Every filesystem write, atomic replace, symlink, rename, copy, or tree removal passes through `Guard`, with symlink resolution and lexical `..` normalization. Paths outside the workspace or project root are rejected.
-- **`0600` Atomic Private Writes**: `store/assets.json`, `store/index.json`, `env.sh`, `env.fish`, `aliases.sh`, `aliases.fish`, `init.sh`, `init.fish`, and all backup files are created with owner-only `0600` permissions on Unix before atomic rename.
-- **Secret Masking vs. Encryption**: Secret env vars are masked as `••••••••` in TUI, CLI lists, diffs, and toasts, and excluded from `store/index.json`. **Note**: masking + `0600` reduces local exposure but is *not* encryption at rest. For real OS-level credential storage, use `shshelf secret` (backed by Linux `secret-tool` / macOS `security`).
+- **Multi-root dirfd `Guard` (`src/safety.rs`)**: On Unix, every write, atomic replace, `fchmod`, symlink, rename, copy, or tree removal anchors to an opened root directory fd and walks components with `openat(..., O_DIRECTORY | O_NOFOLLOW)`, mitigating TOCTOU symlink-swap races. `set_executable` only adds owner `+x` (`0o100`).
+- **`0600` Atomic Private Writes**: `store/assets.json`, `store/index.json`, `env.sh`, `env.fish`, `aliases.sh`, `aliases.fish`, `init.sh`, `init.fish`, imported Compose `.env` files, and all backup files are created with owner-only `0600` permissions on Unix before atomic rename.
+- **Secret Protection & OS Keyring**: `shshelf secret set <key>` forbids plaintext CLI argv (echo-disabled prompt or `--stdin`), zeroes buffers on drop, and supports `secret://<key>` references in Profiles without persisting plaintext to `env.sh`/`env.fish`. **Note**: masking + `0600` reduces local exposure but is *not* encryption at rest.
+- **Plugin & Compose Safeguards**: Plugins require first-time & change SHA-256 trust confirmation (`shshelf plugin run --trust`); `shshelf compose up` warns on high-risk directives (`privileged`, `docker.sock`, sensitive host mounts) before execution. See [SECURITY.md](SECURITY.md) for the full security model.
 
 ---
 
@@ -422,10 +423,9 @@ source /你的工作空间路径/shshelf-workspace/init.fish
 
 ## 🔒 安全边界与隐私说明
 
-- **多根 `Guard` 强制保护（`src/safety.rs`）**：所有写文件、原子替换、建软链、移动、复制与删除目录操作必须经过 `Guard`，经过符号链接解析与 `..` 词法规范化，任何越界路径都会被直接拒绝。
-- **Unix `0600` 原子私有写入**：`store/assets.json`、`store/index.json`、`env.sh`、`env.fish`、`aliases.sh`、`aliases.fish`、`init.sh`、`init.fish` 及所有备份文件在创建阶段即设为 `0600` 仅属主可读写，随后原子替换。
-- **脱敏显示与系统密钥环**：敏感变量在 TUI、CLI 列表、Profile Diff 与 Toast 中默认显示为 `••••••••`，且不会写入 `store/index.json`。
-  > **透明说明**：隐藏显示与 `0600` 文件权限用于降低本地暴露风险，**不等于加密存储**。需要操作系统级加密凭据存储时，可使用 `shshelf secret`（接入 Linux `secret-tool` / macOS `security`）。
+- **多根 dirfd `Guard` 防 TOCTOU（`src/safety.rs`）**：Unix 下所有写入、原子替换、`fchmod`、软链、移动、复制与删树均锚定在授权根目录 fd 上逐级 `openat(..., O_DIRECTORY | O_NOFOLLOW)`，杜绝路径替换竞争；`set_executable` 仅增加属主执行位（`0o100`）。
+- **Unix `0600` 原子私有写入**：`store/assets.json`、`store/index.json`、`env.sh`、`env.fish`、`aliases.sh`、`aliases.fish`、`init.sh`、`init.fish`、导入的 Compose `.env` 及所有备份文件均以 `0600` 权限原子落盘。
+- **Secret 保护与系统密钥环**：`shshelf secret set <key>` 禁止命令行明文参数（改用无回显输入或 `--stdin`），支持在 Profile 中使用 `secret://<key>` 引用而不落盘明文；插件首次或变更运行需 SHA-256 信任确认；Compose `up` 执行前提供静态高风险提示。完整安全模型请参阅 [SECURITY.md](SECURITY.md)。
 
 ---
 

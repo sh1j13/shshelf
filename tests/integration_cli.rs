@@ -320,6 +320,46 @@ fn shell_integration_works_in_bash_and_zsh_when_available() {
         assert!(zstdout.contains("ZSH_ONLY"), "zstdout: {zstdout}");
         assert!(zstdout.contains("BASH_SKIPPED"), "zstdout: {zstdout}");
     }
+
+    // Also verify in Fish when installed on the host / CI runner (COMP-03).
+    if Command::new("fish").arg("--version").output().is_ok() {
+        h.ok(
+            &h.workdir_a,
+            &[
+                "alias",
+                "add",
+                "al_fish",
+                "echo FISH_ONLY",
+                "--shell",
+                "fish",
+            ],
+        );
+        h.ok(&h.workdir_a, &["--export-fish"]);
+        h.ok(&h.workdir_a, &["profile", "init"]);
+        let init_fish = h.workspace.join("init.fish");
+        let fish_script = format!(
+            "source '{}'\necho VAR=$SHSHELF_SHELL_VAR\nsayhi\nal_common\nal_fish\nshshelf-reload\nif functions -q al_bash; echo BASH_LEAKED; else; echo BASH_SKIPPED; end\n",
+            init_fish.display()
+        );
+        let fout = Command::new("fish")
+            .args(["-c", &fish_script])
+            .output()
+            .unwrap();
+        assert!(
+            fout.status.success(),
+            "fish failed: {}",
+            String::from_utf8_lossy(&fout.stderr)
+        );
+        let fstdout = String::from_utf8_lossy(&fout.stdout);
+        assert!(fstdout.contains("VAR=val_ok"), "fstdout: {fstdout}");
+        assert!(
+            fstdout.contains("FROM_MANAGED_SCRIPT"),
+            "fstdout: {fstdout}"
+        );
+        assert!(fstdout.contains("COMMON_ALIAS"), "fstdout: {fstdout}");
+        assert!(fstdout.contains("FISH_ONLY"), "fstdout: {fstdout}");
+        assert!(fstdout.contains("BASH_SKIPPED"), "fstdout: {fstdout}");
+    }
 }
 
 #[test]
