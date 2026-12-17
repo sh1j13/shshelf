@@ -1537,16 +1537,32 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
                 );
                 return Ok(());
             }
-            println!("{:<16} {:<10} {:<10} PATH", "PLUGIN", "SOURCE", "TRUST");
+            println!(
+                "{:<16} {:<10} {:<10} {:<14} {:<16} PATH",
+                "PLUGIN", "SOURCE", "TRUST", "SHA256", "LAST RUN"
+            );
             for p in list {
-                let trust = plugins::file_sha256_hex(&p.canonical_path)
-                    .map(|h| plugins::check_trust(&data, &p, &h).label())
-                    .unwrap_or("✗ 不可读");
+                let (trust, short_sha) = match plugins::file_sha256_hex(&p.canonical_path) {
+                    Ok(h) => {
+                        let t = plugins::check_trust(&data, &p, &h).label();
+                        let short = h.get(..12).unwrap_or(&h).to_string();
+                        (t, short)
+                    }
+                    Err(_) => ("✗ 不可读", "-".to_string()),
+                };
+                let last_run = data
+                    .plugin_history
+                    .iter()
+                    .find(|r| r.plugin == p.name)
+                    .map(|r| format!("exit={} ({}ms)", r.exit_code, r.duration_ms))
+                    .unwrap_or_else(|| "-".to_string());
                 println!(
-                    "{:<16} {:<10} {:<10} {}",
+                    "{:<16} {:<10} {:<10} {:<14} {:<16} {}",
                     p.name,
                     p.source,
                     trust,
+                    short_sha,
+                    last_run,
                     p.canonical_path.display()
                 );
             }
