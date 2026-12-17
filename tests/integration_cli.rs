@@ -48,6 +48,40 @@ impl Harness {
             .expect("failed to execute shshelf binary")
     }
 
+    fn run_in_with_stdin(&self, dir: &Path, args: &[&str], input: &str) -> Output {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_shshelf"))
+            .args(args)
+            .current_dir(dir)
+            .env("SHSHELF_WORKSPACE", &self.workspace)
+            .env("SHSHELF_LEGACY_STORE", &self.legacy_store)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("failed to spawn shshelf binary");
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input.as_bytes()).unwrap();
+        }
+        child
+            .wait_with_output()
+            .expect("failed to wait on shshelf binary")
+    }
+
+    fn ok_with_stdin(&self, dir: &Path, args: &[&str], input: &str) -> String {
+        let out = self.run_in_with_stdin(dir, args, input);
+        assert!(
+            out.status.success(),
+            "shshelf {:?} failed (code {:?}):\nstdout: {}\nstderr: {}",
+            args,
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
     fn ok(&self, dir: &Path, args: &[&str]) -> String {
         let out = self.run_in(dir, args);
         assert!(
@@ -101,18 +135,57 @@ fn five_asset_types_cross_directory_backup_restore_and_permissions() {
             "demo,shell",
         ],
     );
-    h.ok(
+    // Secret env var must reject positional plaintext argv and never echo it.
+    let rejected = h.run_in(
         &h.workdir_a,
         &[
             "env",
             "add",
             "SHSHELF_TEST_SECRET",
-            "s3cr3t-value",
+            "s3cr3t-argv-leak",
             "--profile",
             "default",
             "--secret",
         ],
     );
+    assert!(!rejected.status.success());
+    assert!(
+        !String::from_utf8_lossy(&rejected.stderr).contains("s3cr3t-argv-leak"),
+        "secret value must not appear in stderr"
+    );
+    assert!(
+        !String::from_utf8_lossy(&rejected.stdout).contains("s3cr3t-argv-leak"),
+        "secret value must not appear in stdout"
+    );
+
+    // Pipe secret safely via --stdin.
+    h.ok_with_stdin(
+        &h.workdir_a,
+        &[
+            "env",
+            "add",
+            "SHSHELF_TEST_SECRET",
+            "--profile",
+            "default",
+            "--secret",
+            "--stdin",
+        ],
+        "s3cr3t-value\n",
+    );
+    // Updating an existing secret env var via positional argv must also fail.
+    let set_rejected = h.run_in(
+        &h.workdir_a,
+        &[
+            "env",
+            "set",
+            "SHSHELF_TEST_SECRET",
+            "new-argv-secret",
+            "--profile",
+            "default",
+        ],
+    );
+    assert!(!set_rejected.status.success());
+    assert!(!String::from_utf8_lossy(&set_rejected.stderr).contains("new-argv-secret"));
     h.ok(
         &h.workdir_a,
         &[
@@ -408,17 +481,18 @@ fn profile_diff_init_doctor_fish_secret_and_plugin_work_end_to_end() {
         &h.workdir_a,
         &["env", "add", "HOST", "prod.local", "--profile", "prod"],
     );
-    h.ok(
+    h.ok_with_stdin(
         &h.workdir_a,
         &[
             "env",
             "add",
             "API_KEY",
-            "secret-val",
             "--profile",
             "prod",
             "--secret",
+            "--stdin",
         ],
+        "secret-val\n",
     );
     let diff = h.ok(&h.workdir_a, &["profile", "diff", "dev", "prod"]);
     assert!(diff.contains("~ HOST: localhost -> prod.local"));

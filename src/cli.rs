@@ -495,20 +495,21 @@ fn cmd_env(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
     match sub {
         "-h" | "--help" | "help" => {
             println!(
-                "用法:\n  shshelf env add <key> <value> [--profile <p>] [--desc <d>] [--secret] [--disabled]\n  shshelf env set <key> [<value>] [--profile <p>] [--desc <d>] [--secret|--no-secret] [--enable|--disable]\n  shshelf env rm <key> [--profile <p>]\n  shshelf env list [--profile <p>] [--reveal]"
+                "用法:\n  shshelf env add <key> <value> [--profile <p>] [--desc <d>] [--disabled]\n  shshelf env add <key> --secret [--stdin] [--profile <p>] [--desc <d>] [--disabled]\n  shshelf env set <key> [<value>] [--profile <p>] [--desc <d>] [--secret|--no-secret] [--stdin|--prompt] [--enable|--disable]\n  shshelf env rm <key> [--profile <p>]\n  shshelf env list [--profile <p>] [--reveal]"
             );
             Ok(())
         }
         "add" => {
             let key = rest
                 .first()
-                .context("用法: shshelf env add <key> <value>")?;
-            let value = rest.get(1).context("用法: shshelf env add <key> <value>")?;
+                .context("用法: shshelf env add <key> <value>（敏感变量请使用 --secret，不要在参数中传入明文）")?;
+            let mut positional_value: Option<String> = None;
             let mut profile: Option<String> = None;
             let mut desc = String::new();
             let mut secret = false;
+            let mut from_stdin = false;
             let mut enabled = true;
-            let mut i = 2;
+            let mut i = 1;
             while i < rest.len() {
                 match rest[i].as_str() {
                     "--profile" | "-p" => {
@@ -523,40 +524,84 @@ fn cmd_env(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
                         secret = true;
                         i += 1;
                     }
+                    "--stdin" => {
+                        from_stdin = true;
+                        i += 1;
+                    }
                     "--disabled" => {
                         enabled = false;
+                        i += 1;
+                    }
+                    other if !other.starts_with('-') && positional_value.is_none() => {
+                        positional_value = Some(other.to_string());
                         i += 1;
                     }
                     other => anyhow::bail!("未知参数: {other}"),
                 }
             }
-            let asset = environment::create_env(
-                &mut data,
-                profile.as_deref(),
-                key,
-                value,
-                &desc,
-                secret,
-                enabled,
-            )?;
+
+            let asset = if secret {
+                if positional_value.is_some() {
+                    anyhow::bail!(
+                        "出于安全考虑，添加敏感环境变量（--secret）禁止通过命令行位置参数传递明文值；请省略值以交互式无回显输入，或使用 --stdin 从管道传入（例如：printf '%s\\n' \"$SECRET\" | shshelf env add {key} --secret --stdin）"
+                    );
+                }
+                let secret_val = if from_stdin {
+                    let stdin = std::io::stdin();
+                    let mut locked = stdin.lock();
+                    crate::core::keyring::read_secret_from_reader(&mut locked)?
+                } else {
+                    crate::core::keyring::read_secret_interactive(&format!(
+                        "请输入敏感环境变量 {key} 的值（输入不会回显）: "
+                    ))?
+                };
+                environment::create_env(
+                    &mut data,
+                    profile.as_deref(),
+                    key,
+                    secret_val.expose(),
+                    &desc,
+                    true,
+                    enabled,
+                )?
+            } else {
+                if from_stdin && positional_value.is_some() {
+                    anyhow::bail!("不能同时通过位置参数和 --stdin 提供环境变量值");
+                }
+                let value = if from_stdin {
+                    let stdin = std::io::stdin();
+                    let mut locked = stdin.lock();
+                    let mut raw = String::new();
+                    use std::io::BufRead;
+                    locked.read_line(&mut raw)?;
+                    raw.trim_end_matches(&['\r', '\n'][..]).to_string()
+                } else {
+                    positional_value.context("用法: shshelf env add <key> <value>")?
+                };
+                environment::create_env(
+                    &mut data,
+                    profile.as_deref(),
+                    key,
+                    &value,
+                    &desc,
+                    false,
+                    enabled,
+                )?
+            };
             repo.save(workspace, &data)?;
             println!("已添加环境变量: {}", asset.id);
             Ok(())
         }
         "set" => {
             let key = rest.first().context("用法: shshelf env set <key> ...")?;
-            let mut i = 1;
-            let mut value: Option<String> = None;
-            if let Some(next) = rest.get(1) {
-                if !next.starts_with("--") && next != "-p" {
-                    value = Some(next.clone());
-                    i = 2;
-                }
-            }
+            let mut positional_value: Option<String> = None;
             let mut profile: Option<String> = None;
             let mut desc: Option<String> = None;
             let mut secret: Option<bool> = None;
+            let mut from_stdin = false;
+            let mut prompt_secret = false;
             let mut enabled: Option<bool> = None;
+            let mut i = 1;
             while i < rest.len() {
                 match rest[i].as_str() {
                     "--profile" | "-p" => {
@@ -575,6 +620,14 @@ fn cmd_env(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
                         secret = Some(false);
                         i += 1;
                     }
+                    "--stdin" => {
+                        from_stdin = true;
+                        i += 1;
+                    }
+                    "--prompt" => {
+                        prompt_secret = true;
+                        i += 1;
+                    }
                     "--enable" => {
                         enabled = Some(true);
                         i += 1;
@@ -583,9 +636,61 @@ fn cmd_env(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
                         enabled = Some(false);
                         i += 1;
                     }
+                    other if !other.starts_with('-') && positional_value.is_none() => {
+                        positional_value = Some(other.to_string());
+                        i += 1;
+                    }
                     other => anyhow::bail!("未知参数: {other}"),
                 }
             }
+
+            let target_profile = profile
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+            let existing_is_secret = data
+                .asset(&AssetId::environment(target_profile, key))
+                .and_then(|a| match &a.data {
+                    AssetData::Environment(e) => Some(e.secret),
+                    _ => None,
+                })
+                .unwrap_or(false);
+            let effective_secret = secret.unwrap_or(existing_is_secret);
+
+            if effective_secret && positional_value.is_some() {
+                anyhow::bail!(
+                    "出于安全考虑，设置敏感环境变量的值禁止通过命令行位置参数传递明文；请使用 --stdin 从管道传入，或使用 --prompt 进行交互式无回显输入"
+                );
+            }
+            if from_stdin && positional_value.is_some() {
+                anyhow::bail!("不能同时通过位置参数和 --stdin 提供环境变量值");
+            }
+            if from_stdin && prompt_secret {
+                anyhow::bail!("不能同时指定 --stdin 和 --prompt");
+            }
+
+            let value = if from_stdin {
+                let stdin = std::io::stdin();
+                let mut locked = stdin.lock();
+                if effective_secret {
+                    let s = crate::core::keyring::read_secret_from_reader(&mut locked)?;
+                    Some(s.expose().to_string())
+                } else {
+                    let mut raw = String::new();
+                    use std::io::BufRead;
+                    locked.read_line(&mut raw)?;
+                    Some(raw.trim_end_matches(&['\r', '\n'][..]).to_string())
+                }
+            } else if prompt_secret {
+                let s = crate::core::keyring::read_secret_interactive(&format!(
+                    "请输入敏感环境变量 {key} 的新值（输入不会回显）: "
+                ))?;
+                Some(s.expose().to_string())
+            } else {
+                positional_value
+            };
+
             let asset = environment::update_env(
                 &mut data,
                 profile.as_deref(),
@@ -1667,26 +1772,49 @@ mod tests {
         )
         .unwrap();
 
-        // 2. Env add + set
-        dispatch_in(
+        // 2. Env add + set (non-secret positional works; --secret rejects positional plaintext)
+        let err = dispatch_in(
             &env.ws,
             "env",
             &s(&[
                 "add",
                 "DB_PASS",
-                "topsecret",
+                "topsecret-should-not-leak",
                 "--profile",
                 "prod",
                 "--secret",
             ]),
         )
+        .unwrap_err();
+        assert!(!err.to_string().contains("topsecret-should-not-leak"));
+
+        dispatch_in(
+            &env.ws,
+            "env",
+            &s(&["add", "APP_MODE", "production", "--profile", "prod"]),
+        )
         .unwrap();
         dispatch_in(
             &env.ws,
             "env",
-            &s(&["set", "DB_PASS", "--profile", "prod", "--disable"]),
+            &s(&[
+                "set",
+                "APP_MODE",
+                "--profile",
+                "prod",
+                "--secret",
+                "--disable",
+            ]),
         )
         .unwrap();
+        // Once marked secret, passing a positional plaintext value via `env set` is also rejected.
+        let set_err = dispatch_in(
+            &env.ws,
+            "env",
+            &s(&["set", "APP_MODE", "leaked-secret", "--profile", "prod"]),
+        )
+        .unwrap_err();
+        assert!(!set_err.to_string().contains("leaked-secret"));
 
         // 3. Alias add + export
         dispatch_in(
