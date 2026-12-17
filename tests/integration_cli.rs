@@ -417,6 +417,14 @@ fn profile_diff_init_doctor_fish_secret_and_plugin_work_end_to_end() {
     let tlist2 = h.ok(&h.workdir_a, &["theme", "list"]);
     assert!(tlist2.contains("● nord"));
 
+    // Built-in languages (default zh, switchable to en)
+    let llist = h.ok(&h.workdir_a, &["lang", "list"]);
+    assert!(llist.contains("● zh"));
+    assert!(llist.contains("English"));
+    h.ok(&h.workdir_a, &["lang", "set", "en"]);
+    let llist2 = h.ok(&h.workdir_a, &["lang", "list"]);
+    assert!(llist2.contains("● en"));
+
     // Workspace plugin discovery & execution
     #[cfg(unix)]
     {

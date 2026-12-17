@@ -153,6 +153,7 @@ shshelf-workspace/bin/kit       -> ../../shshelf/scripts/dev/kit.sh
 | `y` | 复制路径到剪贴板（支持 `wl-copy`/`xclip`/`xsel`/`pbcopy`） |
 | `o` | 在 `$EDITOR` 中打开（安全挂起并恢复 TUI） |
 | `M` | 循环切换内置主题（Tokyo Night / Catppuccin Mocha / Gruvbox / Nord / Dracula / Solarized Light） |
+| `L` | 切换界面语言（简体中文 / English） |
 | `?` | 帮助 |
 | `q` / `Ctrl+C` | 退出 |
 
@@ -228,6 +229,7 @@ tmux 后台运行时无法观察退出码，记为"▶ 运行中"而不是谎报
 | `SHSHELF_NERD=1` | 启用 Nerd Font 图标（默认通用 Unicode 符号，无字体依赖） |
 | `SHSHELF_WORKSPACE=/path` | 覆盖工作空间位置（默认项目同级 `shshelf-workspace/`） |
 | `SHSHELF_THEME=<name>` | 覆盖界面主题（`tokyo-night` / `catppuccin-mocha` / `gruvbox-dark` / `nord` / `dracula` / `solarized-light`） |
+| `SHSHELF_LANG=<zh\|en>` | 覆盖界面语言（默认 `zh` 简体中文，可选 `en` English） |
 
 ### CLI
 
@@ -259,6 +261,7 @@ shshelf <子命令> [参数...]
   secret    status|set|get|rm                         系统密钥环凭据管理（secret-tool / security）
   plugin    list|run                                  发现与执行 shshelf-* 插件
   theme     list|set                                  列出或切换内置 TUI 主题
+  lang      list|set                                  列出或切换界面语言（zh / en）
   workspace status|reindex                            工作空间概览与索引重建
   backup    create|list|preview|restore               手动备份、列表、预览与恢复
 ```

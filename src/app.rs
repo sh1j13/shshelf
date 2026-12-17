@@ -20,13 +20,13 @@ pub enum Tab {
 impl Tab {
     pub const ALL: [Tab; 5] = [Tab::All, Tab::Favorites, Tab::Scripts, Tab::Paths, Tab::Env];
 
-    pub fn title(self) -> &'static str {
+    pub fn title_in(self, lang: crate::i18n::Lang) -> &'static str {
         match self {
-            Tab::All => "全部",
-            Tab::Favorites => "收藏",
-            Tab::Scripts => "脚本",
+            Tab::All => lang.t("全部", "All"),
+            Tab::Favorites => lang.t("收藏", "Favorites"),
+            Tab::Scripts => lang.t("脚本", "Scripts"),
             Tab::Paths => "PATH",
-            Tab::Env => "环境变量",
+            Tab::Env => lang.t("环境变量", "Env"),
         }
     }
 
@@ -261,8 +261,12 @@ impl App {
         };
         app.reload()?;
         if first_run {
+            let lang = app.lang();
             app.notify(
-                "欢迎使用 shshelf！按 / 搜索 · a 新建脚本 · P 管理 Profile · ? 查看快捷键",
+                lang.t(
+                    "欢迎使用 shshelf！按 / 搜索 · a 新建脚本 · M 换主题 · L 切语言 · ? 帮助",
+                    "Welcome to shshelf! / search · a new script · M theme · L language · ? help",
+                ),
                 false,
             );
         }
@@ -658,6 +662,26 @@ impl App {
         crate::theme::Theme::resolve(&self.data.theme)
     }
 
+    /// Resolve the active UI language (`$SHSHELF_LANG` → workspace → default `zh`).
+    pub fn lang(&self) -> crate::i18n::Lang {
+        crate::i18n::Lang::resolve(&self.data.lang)
+    }
+
+    /// Toggle between built-in languages (`zh` / `en`) and persist it.
+    pub fn next_lang(&mut self) {
+        let current = crate::i18n::Lang::by_name(&self.data.lang).unwrap_or(crate::i18n::Lang::Zh);
+        let next = current.next();
+        self.data.lang = next.id().to_string();
+        self.save();
+        self.notify(
+            match next {
+                crate::i18n::Lang::Zh => "已切换语言: 简体中文 (zh)",
+                crate::i18n::Lang::En => "Language switched to: English (en)",
+            },
+            false,
+        );
+    }
+
     /// Cycle to the next built-in theme and persist it to the workspace.
     pub fn next_theme(&mut self) {
         let current =
@@ -665,7 +689,11 @@ impl App {
         let next = crate::theme::Theme::next(current.id);
         self.data.theme = next.id.to_string();
         self.save();
-        self.notify(format!("已切换主题: {} ({})", next.label, next.id), false);
+        let msg = match self.lang() {
+            crate::i18n::Lang::Zh => format!("已切换主题: {} ({})", next.label, next.id),
+            crate::i18n::Lang::En => format!("Theme switched to: {} ({})", next.label, next.id),
+        };
+        self.notify(msg, false);
     }
 
     pub fn save(&mut self) {

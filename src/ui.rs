@@ -45,8 +45,8 @@ pub fn draw(f: &mut Frame, app: &App) {
 
     match &app.mode {
         Mode::Input(input) => draw_input(f, app, input, t),
-        Mode::Help => draw_help(f, area, t),
-        Mode::Confirm { message, .. } => draw_confirm(f, message, area, t),
+        Mode::Help => draw_help(f, app, area, t),
+        Mode::Confirm { message, .. } => draw_confirm(f, app, message, area, t),
         Mode::Profiles { selected } => draw_profiles(f, app, *selected, area, t),
         Mode::Trash { selected } => draw_trash(f, app, *selected, area, t),
         Mode::Normal => {}
@@ -97,7 +97,11 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     ]);
     f.render_widget(logo, header[0]);
 
-    let counts = format!("{} / {} 项", app.filtered.len(), app.entries.len());
+    let lang = app.lang();
+    let counts = match lang {
+        crate::i18n::Lang::Zh => format!("{} / {} 项", app.filtered.len(), app.entries.len()),
+        crate::i18n::Lang::En => format!("{} / {} items", app.filtered.len(), app.entries.len()),
+    };
 
     let mut spans = vec![Span::raw(" ")];
     for (i, tab) in Tab::ALL.iter().enumerate() {
@@ -106,7 +110,7 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect, t: Theme) {
         }
         let active = *tab == app.tab;
         spans.push(Span::styled(
-            format!(" {} ", tab.title()),
+            format!(" {} ", tab.title_in(lang)),
             if active {
                 Style::default()
                     .fg(Color::Rgb(0x11, 0x18, 0x2a))
@@ -277,29 +281,43 @@ fn draw_list(f: &mut Frame, app: &App, area: Rect, t: Theme) {
         .collect();
 
     if app.filtered.is_empty() {
+        let lang = app.lang();
         let mut empty = vec![Line::raw("")];
         if !app.search.trim().is_empty() {
+            let msg = match lang {
+                crate::i18n::Lang::Zh => format!("没有匹配「{}」的条目", app.search.trim()),
+                crate::i18n::Lang::En => format!("No items matching \"{}\"", app.search.trim()),
+            };
             empty.push(Line::from(Span::styled(
-                format!("没有匹配「{}」的条目", app.search.trim()),
+                msg,
                 Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
             )));
             empty.push(Line::raw(""));
             empty.push(Line::from(Span::styled(
-                "按 / 修改搜索 · 按 Esc 清空过滤",
+                lang.t(
+                    "按 / 修改搜索 · 按 Esc 清空过滤",
+                    "Press / to refine · Esc to clear filter",
+                ),
                 Style::default().fg(t.muted),
             )));
             empty.push(Line::from(Span::styled(
-                "支持 @fav @warn @no-path 与 #tag 筛选",
+                lang.t(
+                    "支持 @fav @warn @no-path 与 #tag 筛选",
+                    "Supports @fav @warn @no-path and #tag",
+                ),
                 Style::default().fg(t.muted).add_modifier(Modifier::DIM),
             )));
         } else {
             empty.push(Line::from(Span::styled(
-                "当前分类下暂无条目",
+                lang.t("当前分类下暂无条目", "No entries in this tab"),
                 Style::default().fg(t.muted).add_modifier(Modifier::BOLD),
             )));
             empty.push(Line::raw(""));
             empty.push(Line::from(Span::styled(
-                "按 a 新建脚本 · Tab 切换分类 · ? 查看帮助",
+                lang.t(
+                    "按 a 新建脚本 · Tab 切换分类 · ? 查看帮助",
+                    "a new script · Tab switch tab · ? help",
+                ),
                 Style::default().fg(t.muted),
             )));
         }
@@ -325,9 +343,10 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
+    let lang = app.lang();
     let Some(entry) = app.current() else {
         f.render_widget(
-            Paragraph::new("没有匹配项")
+            Paragraph::new(lang.t("没有匹配项", "No match"))
                 .style(Style::default().fg(t.muted))
                 .alignment(Alignment::Center),
             inner,
@@ -469,7 +488,10 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect, t: Theme) {
                 if app.preview_cache.as_ref().is_some_and(|c| c.truncated) {
                     lines.push(Line::raw(""));
                     lines.push(Line::from(Span::styled(
-                        "  ……（已截断，仅预览前 120 行，按 e 在编辑器查看完整内容）",
+                        lang.t(
+                            "  ……（已截断，仅预览前 120 行，按 e 在编辑器查看完整内容）",
+                            "  ... (truncated to first 120 lines; press o to open in $EDITOR)",
+                        ),
                         Style::default().fg(t.warn).add_modifier(Modifier::ITALIC),
                     )));
                 }
@@ -508,15 +530,23 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     let mut lines: Vec<Line> = Vec::new();
     let wrap_w = (inner.width as usize).saturating_sub(2);
 
+    let lang = app.lang();
     if let Some(a) = asset {
         let mut badge = vec![Span::styled(
-            if a.managed { "托管" } else { "索引" },
+            if a.managed {
+                lang.t("托管", "Managed")
+            } else {
+                lang.t("索引", "Indexed")
+            },
             Style::default()
                 .fg(if a.managed { t.ok } else { t.muted })
                 .add_modifier(Modifier::BOLD),
         )];
         if !a.category.is_empty() {
-            badge.push(Span::styled(" · 分类: ", Style::default().fg(t.muted)));
+            badge.push(Span::styled(
+                lang.t(" · 分类: ", " · Category: "),
+                Style::default().fg(t.muted),
+            ));
             badge.push(Span::styled(
                 a.category.clone(),
                 Style::default().fg(t.accent),
@@ -527,7 +557,7 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     }
 
     lines.push(Line::from(Span::styled(
-        "备注",
+        lang.t("备注", "Notes"),
         Style::default()
             .fg(t.accent_dim)
             .add_modifier(Modifier::BOLD),
@@ -775,22 +805,35 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
 }
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect, t: Theme) {
+    let lang = app.lang();
     let keys = match &app.mode {
-        Mode::Input(_) => "Enter 确认   Esc 取消   Ctrl+U 清空",
-        Mode::Help => "任意键关闭帮助",
-        Mode::Confirm { .. } => "y 确认   n / Esc 取消",
-        Mode::Profiles { .. } => "j/k 选择   Enter 激活   a 新建   d 删除   n 停用   Esc 关闭",
-        Mode::Trash { .. } => "j/k 选择   Enter 恢复   d 永久删除   Esc 关闭",
+        Mode::Input(_) => lang.t(
+            "Enter 确认   Esc 取消   Ctrl+U 清空",
+            "Enter confirm   Esc cancel   Ctrl+U clear",
+        ),
+        Mode::Help => lang.t("任意键关闭帮助", "Press any key to close"),
+        Mode::Confirm { .. } => lang.t("y 确认   n / Esc 取消", "y confirm   n / Esc cancel"),
+        Mode::Profiles { .. } => lang.t(
+            "j/k 选择   Enter 激活   a 新建   d 删除   n 停用   Esc 关闭",
+            "j/k select   Enter activate   a new   d delete   n clear   Esc close",
+        ),
+        Mode::Trash { .. } => lang.t(
+            "j/k 选择   Enter 恢复   d 永久删除   Esc 关闭",
+            "j/k select   Enter restore   d purge   Esc close",
+        ),
         Mode::Normal => match app.focus {
-            Focus::List => {
-                "j/k 移动  Enter 运行  R 带参  X 修权限  P profile  T 回收站  D 删除  n 备注  / 搜索  ? 帮助  q 退出"
-            }
-            Focus::Preview => {
-                "j/k 滚动预览  h 返回列表  l 进入元数据  o 编辑  y 复制路径  ? 帮助  q 退出"
-            }
-            Focus::Detail => {
-                "j/k 选择环境变量  Space 开关  e 改值  d 删除  E 新增  h 返回预览  ? 帮助  q 退出"
-            }
+            Focus::List => lang.t(
+                "j/k 移动  Enter 运行  R 带参  X 修权限  P profile  M 主题  L 语言  / 搜索  ? 帮助  q 退出",
+                "j/k move  Enter run  R args  X chmod  P profile  M theme  L lang  / search  ? help  q quit",
+            ),
+            Focus::Preview => lang.t(
+                "j/k 滚动预览  h 返回列表  l 进入元数据  o 编辑  y 复制路径  ? 帮助  q 退出",
+                "j/k scroll  h list  l meta  o edit  y copy path  ? help  q quit",
+            ),
+            Focus::Detail => lang.t(
+                "j/k 选择环境变量  Space 开关  e 改值  d 删除  E 新增  h 返回预览  ? 帮助  q 退出",
+                "j/k select env  Space toggle  e edit  d del  E add  h preview  ? help  q quit",
+            ),
         },
     };
 
@@ -817,24 +860,49 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, t: Theme) {
 
 fn draw_input(f: &mut Frame, app: &App, input: &crate::app::Input, t: Theme) {
     let area = f.area();
+    let lang = app.lang();
     let title = match input.kind {
-        InputKind::Search => "搜索：名称模糊匹配，@no-path/@warn/@fav 过滤，#标签",
-        InputKind::Note => "编辑备注（支持多行，Enter 保存，Shift+Enter 换行）",
-        InputKind::Tags => "编辑标签（逗号分隔，Enter 保存）",
-        InputKind::Command => "启动命令（留空则使用默认路径）",
-        InputKind::EnvKey => "新增环境变量 — 输入变量名",
+        InputKind::Search => lang.t(
+            "搜索：名称模糊匹配，@no-path/@warn/@fav 过滤，#标签",
+            "Search: fuzzy name, @no-path/@warn/@fav flags, #tag",
+        ),
+        InputKind::Note => lang.t(
+            "编辑备注（支持多行，Enter 保存，Shift+Enter 换行）",
+            "Edit notes (multiline: Enter save, Shift+Enter newline)",
+        ),
+        InputKind::Tags => lang.t(
+            "编辑标签（逗号分隔，Enter 保存）",
+            "Edit tags (comma-separated, Enter save)",
+        ),
+        InputKind::Command => lang.t(
+            "启动命令（留空则使用默认路径）",
+            "Launch command (leave empty for default)",
+        ),
+        InputKind::EnvKey => lang.t("新增环境变量 — 输入变量名", "Add env var — key"),
         InputKind::EnvValue => {
             if input.env_index.is_some() {
-                "修改环境变量 — 输入新值"
+                lang.t("修改环境变量 — 输入新值", "Edit env var — new value")
             } else {
-                "新增环境变量 — 输入变量值"
+                lang.t("新增环境变量 — 输入变量值", "Add env var — value")
             }
         }
-        InputKind::NewScript => "新建脚本（相对 scripts/ 路径，如 net/check.sh）",
-        InputKind::RunArgs => "运行参数（↑/↓ 调出历史参数，Enter 运行，Shift+Enter 前台）",
-        InputKind::NewProfile => "新建 profile（名字，如 dev / prod / staging）",
-        InputKind::ProfileVarKey => "profile 变量 — 输入变量名（如 API_URL）",
-        InputKind::ProfileVarValue => "profile 变量 — 输入值",
+        InputKind::NewScript => lang.t(
+            "新建脚本（相对 scripts/ 路径，如 net/check.sh）",
+            "New script (relative to scripts/, e.g. net/check.sh)",
+        ),
+        InputKind::RunArgs => lang.t(
+            "运行参数（↑/↓ 调出历史参数，Enter 运行，Shift+Enter 前台）",
+            "Run args (↑/↓ history, Enter tmux, Shift+Enter foreground)",
+        ),
+        InputKind::NewProfile => lang.t(
+            "新建 profile（名字，如 dev / prod / staging）",
+            "New profile (name, e.g. dev / prod / staging)",
+        ),
+        InputKind::ProfileVarKey => lang.t(
+            "profile 变量 — 输入变量名（如 API_URL）",
+            "Profile var — key (e.g. API_URL)",
+        ),
+        InputKind::ProfileVarValue => lang.t("profile 变量 — 输入值", "Profile var — value"),
     };
     let height = if input.kind == InputKind::Note { 12 } else { 5 };
     let popup = centered(area, 70, height.min(area.height));
@@ -887,8 +955,9 @@ fn char_byte_index(s: &str, char_idx: usize) -> usize {
         .unwrap_or(s.len())
 }
 
-fn draw_help(f: &mut Frame, area: Rect, t: Theme) {
-    let popup = centered(area, 70, 33);
+fn draw_help(f: &mut Frame, app: &App, area: Rect, t: Theme) {
+    let lang = app.lang();
+    let popup = centered(area, 70, 34);
     f.render_widget(Clear, popup);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -896,39 +965,124 @@ fn draw_help(f: &mut Frame, area: Rect, t: Theme) {
         .border_style(Style::default().fg(t.accent))
         .style(Style::default().bg(Color::Rgb(0x1a, 0x1a, 0x28)))
         .title(Span::styled(
-            " 帮助 ",
+            lang.t(" 帮助 ", " Help "),
             Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(popup);
     f.render_widget(block, popup);
 
     let rows = [
-        ("j / k 或 ↑ / ↓", "列表移动 / 预览滚动 / 选择环境变量"),
-        ("h / l 或 ← / →", "在 列表 / 预览 / 元数据 三栏间切换焦点"),
-        ("g / G", "跳到首项 / 末项"),
-        ("Tab / Shift+Tab", "切换顶部标签页"),
-        ("Enter", "在 tmux 窗口运行（不破坏当前界面）"),
-        ("Shift+Enter", "前台运行，退出后返回"),
-        ("R", "带参数运行（↑/↓ 调出历史参数）"),
-        ("X", "一键添加执行权限（chmod +x）"),
-        ("f", "收藏 / 取消收藏"),
-        ("n / t / c", "编辑备注 / 标签 / 自定义启动命令"),
-        ("E", "添加环境变量"),
+        (
+            "j / k / ↑ / ↓",
+            lang.t(
+                "列表移动 / 预览滚动 / 选择环境变量",
+                "Move list / scroll preview / select env var",
+            ),
+        ),
+        (
+            "h / l / ← / →",
+            lang.t(
+                "在 列表 / 预览 / 元数据 三栏间切换焦点",
+                "Switch focus across List / Preview / Meta",
+            ),
+        ),
+        ("g / G", lang.t("跳到首项 / 末项", "Jump to top / bottom")),
+        (
+            "Tab / Shift+Tab",
+            lang.t("切换顶部标签页", "Switch top tab"),
+        ),
+        (
+            "Enter",
+            lang.t("在 tmux 窗口运行（不破坏当前界面）", "Run in tmux window"),
+        ),
+        (
+            "Shift+Enter",
+            lang.t("前台运行，退出后返回", "Run in foreground"),
+        ),
+        (
+            "R",
+            lang.t(
+                "带参数运行（↑/↓ 调出历史参数）",
+                "Run with args (↑/↓ history)",
+            ),
+        ),
+        (
+            "X",
+            lang.t("一键添加执行权限（chmod +x）", "Fix execute bit (chmod +x)"),
+        ),
+        ("f", lang.t("收藏 / 取消收藏", "Toggle favorite")),
+        (
+            "n / t / c",
+            lang.t(
+                "编辑备注 / 标签 / 自定义启动命令",
+                "Edit notes / tags / custom command",
+            ),
+        ),
+        ("E", lang.t("添加环境变量", "Add env var")),
         (
             "Space / e / d",
-            "（在元数据栏）开关 / 修改 / 删除选中环境变量",
+            lang.t(
+                "（在元数据栏）开关 / 修改 / 删除选中环境变量",
+                "(in Meta) toggle / edit / delete selected env var",
+            ),
         ),
-        ("a", "在项目 scripts/ 下新建可执行脚本"),
-        ("x", "导出 env.sh + bin 软链到工作空间（不改系统 rc 文件）"),
-        ("P / p", "环境 profile 面板 / 快速切到下一个"),
-        ("T", "回收站面板（恢复或永久删除）"),
-        ("D", "把选中脚本移入回收站（可恢复，不是直接删除）"),
-        ("/ 或 s", "模糊搜索；@no-path @warn @fav 过滤；#标签"),
-        ("r", "重新扫描"),
-        ("y", "复制路径到剪贴板"),
-        ("o", "在 $EDITOR 中打开（挂起并恢复 TUI）"),
-        ("M", "切换内置主题"),
-        ("? / q", "帮助 / 退出"),
+        (
+            "a",
+            lang.t("在项目 scripts/ 下新建可执行脚本", "Create new script"),
+        ),
+        (
+            "x",
+            lang.t(
+                "导出 env.sh + bin 软链到工作空间（不改系统 rc 文件）",
+                "Export env.sh + bin symlinks (never edits rc files)",
+            ),
+        ),
+        (
+            "P / p",
+            lang.t(
+                "环境 profile 面板 / 快速切到下一个",
+                "Profiles overlay / cycle next profile",
+            ),
+        ),
+        (
+            "T",
+            lang.t(
+                "回收站面板（恢复或永久删除）",
+                "Trash overlay (restore/purge)",
+            ),
+        ),
+        (
+            "D",
+            lang.t(
+                "把选中脚本移入回收站（可恢复，不是直接删除）",
+                "Move selected script to trash",
+            ),
+        ),
+        (
+            "/ / s",
+            lang.t(
+                "模糊搜索；@no-path @warn @fav 过滤；#标签",
+                "Fuzzy search; @no-path @warn @fav; #tag",
+            ),
+        ),
+        ("r", lang.t("重新扫描", "Rescan workspace")),
+        ("y", lang.t("复制路径到剪贴板", "Copy path to clipboard")),
+        (
+            "o",
+            lang.t(
+                "在 $EDITOR 中打开（挂起并恢复 TUI）",
+                "Open in $EDITOR (suspends TUI)",
+            ),
+        ),
+        ("M", lang.t("切换内置主题", "Cycle built-in theme")),
+        (
+            "L",
+            lang.t(
+                "切换界面语言（简体中文 / English）",
+                "Toggle language (zh / en)",
+            ),
+        ),
+        ("? / q", lang.t("帮助 / 退出", "Help / Quit")),
     ];
     let mut lines = Vec::new();
     lines.push(Line::raw(""));
@@ -1096,7 +1250,8 @@ fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_confirm(f: &mut Frame, message: &str, area: Rect, t: Theme) {
+fn draw_confirm(f: &mut Frame, app: &App, message: &str, area: Rect, t: Theme) {
+    let lang = app.lang();
     let popup = centered(area, 60, 7);
     f.render_widget(Clear, popup);
     let block = Block::default()
@@ -1105,7 +1260,7 @@ fn draw_confirm(f: &mut Frame, message: &str, area: Rect, t: Theme) {
         .border_style(Style::default().fg(t.warn))
         .style(Style::default().bg(Color::Rgb(0x1a, 0x1a, 0x28)))
         .title(Span::styled(
-            " 确认 ",
+            lang.t(" 确认 ", " Confirm "),
             Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(popup);
@@ -1119,7 +1274,10 @@ fn draw_confirm(f: &mut Frame, message: &str, area: Rect, t: Theme) {
             )),
             Line::raw(""),
             Line::from(Span::styled(
-                "            [y] 确认        [n / Esc] 取消",
+                lang.t(
+                    "            [y] 确认        [n / Esc] 取消",
+                    "            [y] Confirm     [n / Esc] Cancel",
+                ),
                 Style::default().fg(t.muted),
             )),
         ])
@@ -1236,13 +1394,16 @@ mod tests {
             }),
         ];
 
-        for theme in crate::theme::ALL {
-            app.data.theme = theme.id.to_string();
-            for (w, h) in [(20, 8), (40, 12), (100, 30)] {
-                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-                for mode in &modes {
-                    app.mode = mode.clone();
-                    term.draw(|f| draw(f, &app)).unwrap();
+        for lang in crate::i18n::Lang::ALL {
+            app.data.lang = lang.id().to_string();
+            for theme in crate::theme::ALL {
+                app.data.theme = theme.id.to_string();
+                for (w, h) in [(20, 8), (40, 12), (100, 30)] {
+                    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                    for mode in &modes {
+                        app.mode = mode.clone();
+                        term.draw(|f| draw(f, &app)).unwrap();
+                    }
                 }
             }
         }

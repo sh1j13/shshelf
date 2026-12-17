@@ -35,6 +35,7 @@ const SUBCOMMAND_HELP: &str = "\
   secret    status|set|get|rm               系统密钥环凭据管理（secret-tool / security）
   plugin    list|run                        发现与执行 shshelf-* 插件
   theme     list|set                        列出或切换内置 TUI 主题
+  lang      list|set                        列出或切换界面语言（简体中文 / English）
   workspace status|reindex                  查看全局工作空间状态与重建资产索引
   backup    create|list|preview|restore     手动备份、备份列表、恢复预览与安全恢复
 ";
@@ -58,6 +59,7 @@ pub fn is_subcommand(arg: &str) -> bool {
             | "secret"
             | "plugin"
             | "theme"
+            | "lang"
             | "workspace"
             | "backup"
     )
@@ -84,6 +86,7 @@ pub fn dispatch_in(workspace: &Workspace, cmd: &str, args: &[String]) -> anyhow:
         "secret" => cmd_secret(args),
         "plugin" => cmd_plugin(workspace, args),
         "theme" => cmd_theme(workspace, args),
+        "lang" => cmd_lang(workspace, args),
         "workspace" => cmd_workspace(workspace, args),
         "backup" => cmd_backup(workspace, args),
         other => anyhow::bail!("未知子命令: {other}\n\n{SUBCOMMAND_HELP}"),
@@ -1341,6 +1344,38 @@ fn cmd_theme(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
             Ok(())
         }
         other => anyhow::bail!("未知 theme 子命令: {other}"),
+    }
+}
+
+fn cmd_lang(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("list");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+    let (repo, mut data) = load_repo(workspace)?;
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!("用法:\n  shshelf lang list\n  shshelf lang set <zh|en>");
+            Ok(())
+        }
+        "list" => {
+            let active = crate::i18n::Lang::resolve(&data.lang);
+            println!("可选语言（TUI 内按 L 可快速切换，也可设置 $SHSHELF_LANG）：");
+            for l in crate::i18n::Lang::ALL {
+                let mark = if l == active { "●" } else { " " };
+                println!("  {mark} {:<6} {}", l.id(), l.label());
+            }
+            Ok(())
+        }
+        "set" => {
+            let name = rest.first().context("用法: shshelf lang set <zh|en>")?;
+            let chosen = crate::i18n::Lang::by_name(name)
+                .ok_or_else(|| anyhow::anyhow!("不支持的语言: {name}（可选: zh, en）"))?;
+            data.lang = chosen.id().to_string();
+            repo.save(workspace, &data)?;
+            println!("已设置语言: {} ({})", chosen.label(), chosen.id());
+            Ok(())
+        }
+        other => anyhow::bail!("未知 lang 子命令: {other}"),
     }
 }
 

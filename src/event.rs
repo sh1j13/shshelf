@@ -359,6 +359,7 @@ fn handle_normal(
         KeyCode::Char('D') => start_trash_current(app),
         KeyCode::Char('p') => app.next_profile(),
         KeyCode::Char('M') => app.next_theme(),
+        KeyCode::Char('L') => app.next_lang(),
         KeyCode::Char('?') => app.mode = Mode::Help,
         KeyCode::Char('r') => match app.reload() {
             Ok(()) => app.notify("已刷新", false),

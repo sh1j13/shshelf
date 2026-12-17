@@ -55,6 +55,9 @@ pub struct WorkspaceData {
     /// Selected built-in TUI theme id (empty means default `tokyo-night`).
     #[serde(default)]
     pub theme: String,
+    /// Selected UI language (`zh` or `en`; empty means default `zh`).
+    #[serde(default)]
+    pub lang: String,
     #[serde(default)]
     pub trash: Vec<TrashItem>,
     /// Metadata imported from a v1 store, keyed by its original entry id.

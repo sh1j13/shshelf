@@ -7,6 +7,7 @@ mod assets;
 mod cli;
 mod core;
 mod event;
+mod i18n;
 mod launch;
 mod model;
 mod ops;
