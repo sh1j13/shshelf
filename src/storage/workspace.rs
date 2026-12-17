@@ -87,6 +87,11 @@ impl Workspace {
         self.store_dir().join("assets.json")
     }
 
+    /// Lightweight metadata index rebuilt automatically on every save.
+    pub fn index_file(&self) -> PathBuf {
+        self.store_dir().join("index.json")
+    }
+
     /// The generated shell snippet the user can `source`.
     pub fn env_sh_file(&self) -> PathBuf {
         self.root.join("env.sh")

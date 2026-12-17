@@ -436,8 +436,10 @@ impl AssetRepository for JsonRepository {
         let text = serde_json::to_string_pretty(data)?;
         workspace
             .guard()
-            .write_atomic(&path, text.as_bytes())
+            .write_atomic_private(&path, text.as_bytes())
             .map_err(|d| anyhow::anyhow!("保存失败: {d}"))?;
+        // Keep the lightweight asset index in sync with the store.
+        let _ = crate::storage::index::save_index(workspace, data);
         Ok(())
     }
 }
@@ -469,7 +471,7 @@ pub(crate) fn backup_file(
     let dest = dir.join(name);
     workspace
         .guard()
-        .write(&dest, &contents)
+        .write_atomic_private(&dest, &contents)
         .map_err(|d| anyhow::anyhow!("备份失败: {d}"))?;
     Ok(dest)
 }

@@ -13,18 +13,22 @@ use crate::core::asset::{AssetData, AssetId, AssetType};
 use crate::core::query::AssetFilter;
 use crate::launch::shell_quote;
 use crate::storage::Workspace;
+use crate::storage::backup;
+use crate::storage::index;
 use crate::storage::repository::{AssetRepository, JsonRepository, WorkspaceData};
 use crate::ui;
 
 const SUBCOMMAND_HELP: &str = "\
-子命令（统一资产管理）:
-  asset   list|show|tag|category|fav|rm   统一管理所有五类资产
-  script  import|edit|rm                  托管脚本导入、编辑与删除
-  command sync|check                      索引 PATH 命令、版本与可用性检查
-  env     add|set|rm|list                 托管环境变量 CRUD（支持敏感标记与启停）
-  alias   add|set|rm|list|export          托管别名 CRUD 与 aliases.sh 导出
-  compose import|services|up|stop|restart|ps|logs|rm
-                                          Docker Compose 项目导入、服务查看与执行
+子命令（统一资产管理与工作空间）:
+  asset     list|show|tag|category|fav|rm   统一管理所有五类资产
+  script    import|edit|rm                  托管脚本导入、编辑与删除
+  command   sync|check                      索引 PATH 命令、版本与可用性检查
+  env       add|set|rm|list                 托管环境变量 CRUD（支持敏感标记与启停）
+  alias     add|set|rm|list|export          托管别名 CRUD 与 aliases.sh 导出
+  compose   import|services|up|stop|restart|ps|logs|rm
+                                            Docker Compose 项目导入、服务查看与执行
+  workspace status|reindex                  查看全局工作空间状态与重建资产索引
+  backup    create|list|preview|restore     手动备份、备份列表、恢复预览与安全恢复
 ";
 
 pub fn subcommand_help() -> &'static str {
@@ -35,7 +39,7 @@ pub fn subcommand_help() -> &'static str {
 pub fn is_subcommand(arg: &str) -> bool {
     matches!(
         arg,
-        "asset" | "script" | "command" | "env" | "alias" | "compose"
+        "asset" | "script" | "command" | "env" | "alias" | "compose" | "workspace" | "backup"
     )
 }
 
@@ -55,6 +59,8 @@ pub fn dispatch_in(workspace: &Workspace, cmd: &str, args: &[String]) -> anyhow:
         "env" => cmd_env(workspace, args),
         "alias" => cmd_alias(workspace, args),
         "compose" => cmd_compose(workspace, args),
+        "workspace" => cmd_workspace(workspace, args),
+        "backup" => cmd_backup(workspace, args),
         other => anyhow::bail!("未知子命令: {other}\n\n{SUBCOMMAND_HELP}"),
     }
 }
@@ -885,6 +891,164 @@ fn cmd_compose(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
     }
 }
 
+fn cmd_workspace(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("status");
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!("用法:\n  shshelf workspace status\n  shshelf workspace reindex");
+            Ok(())
+        }
+        "status" => {
+            let (_, data) = load_repo(workspace)?;
+            let idx =
+                index::load_index(workspace)?.unwrap_or_else(|| index::AssetIndex::build(&data));
+            let backups = backup::list_backups(workspace)?;
+            println!("工作空间: {}", workspace.display());
+            println!("数据文件: {}", workspace.assets_file().display());
+            #[cfg(unix)]
+            if let Ok(meta) = std::fs::metadata(workspace.assets_file()) {
+                use std::os::unix::fs::PermissionsExt;
+                println!("文件权限: {:04o}", meta.permissions().mode() & 0o777);
+            }
+            println!("Schema:   v{}", data.schema_version);
+            println!("资产总数: {}", idx.total_assets);
+            for t in AssetType::ALL {
+                let n = idx.counts_by_type.get(&t).copied().unwrap_or(0);
+                println!("  - {:<8} {}", t.label(), n);
+            }
+            println!("Profiles: {}", data.profiles.len());
+            println!("备份数量: {}", backups.len());
+            Ok(())
+        }
+        "reindex" => {
+            let (_, data) = load_repo(workspace)?;
+            let idx = index::save_index(workspace, &data)?;
+            println!(
+                "已重建资产索引: {}（共 {} 项）",
+                workspace.index_file().display(),
+                idx.total_assets
+            );
+            Ok(())
+        }
+        other => anyhow::bail!("未知 workspace 子命令: {other}"),
+    }
+}
+
+fn cmd_backup(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("--help");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!(
+                "用法:\n  shshelf backup create [--label <name>]\n  shshelf backup list\n  shshelf backup preview <id>\n  shshelf backup restore <id> --yes"
+            );
+            Ok(())
+        }
+        "create" => {
+            // Ensure assets.json exists even on a fresh workspace.
+            let _ = load_repo(workspace)?;
+            let mut label = "manual".to_string();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--label" | "-l" => {
+                        label = rest.get(i + 1).context("--label 需要参数")?.clone();
+                        i += 2;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let info = backup::create_backup(workspace, &label)?;
+            println!("已创建备份: {}", info.id);
+            println!("路径:       {}", info.data_file.display());
+            if let Some(n) = info.asset_count {
+                println!("包含资产:   {n}");
+            }
+            Ok(())
+        }
+        "list" => {
+            let list = backup::list_backups(workspace)?;
+            if list.is_empty() {
+                println!("（当前没有备份）");
+                return Ok(());
+            }
+            println!(
+                "{:<28} {:<14} {:<8} {:<8} {:<6} SIZE",
+                "ID", "LABEL", "SCHEMA", "ASSETS", "VALID"
+            );
+            for b in list {
+                let schema = b
+                    .schema_version
+                    .map(|v| format!("v{v}"))
+                    .unwrap_or_else(|| "-".into());
+                let assets = b
+                    .asset_count
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "-".into());
+                println!(
+                    "{:<28} {:<14} {:<8} {:<8} {:<6} {}",
+                    ui::truncate(&b.id, 28),
+                    ui::truncate(&b.label, 14),
+                    schema,
+                    assets,
+                    if b.valid { "✓" } else { "✗" },
+                    crate::model::human_size(b.size)
+                );
+            }
+            Ok(())
+        }
+        "preview" => {
+            let id = rest.first().context("用法: shshelf backup preview <id>")?;
+            let p = backup::preview_restore(workspace, id)?;
+            println!("恢复预览: {}", p.backup_id);
+            println!(
+                "Schema:   v{}{}",
+                p.schema_version,
+                if p.needs_migration {
+                    "（恢复时自动迁移）"
+                } else {
+                    ""
+                }
+            );
+            println!(
+                "资产变化: 备份 {} 项 vs 当前 {} 项（+{} 新增 / -{} 移除 / {} 保留）",
+                p.backup_assets, p.current_assets, p.added, p.removed, p.unchanged
+            );
+            println!(
+                "Profiles: 备份 {} 个 vs 当前 {} 个",
+                p.backup_profiles, p.current_profiles
+            );
+            Ok(())
+        }
+        "restore" => {
+            let id = rest
+                .first()
+                .context("用法: shshelf backup restore <id> --yes")?;
+            let confirmed = rest.iter().any(|a| a == "--yes" || a == "-y");
+            let p = backup::preview_restore(workspace, id)?;
+            if !confirmed {
+                println!("恢复预览: {}", p.backup_id);
+                println!(
+                    "资产变化: 备份 {} 项 vs 当前 {} 项（+{} 新增 / -{} 移除 / {} 保留）",
+                    p.backup_assets, p.current_assets, p.added, p.removed, p.unchanged
+                );
+                anyhow::bail!("请追加 --yes 确认恢复（恢复前会自动备份当前数据）");
+            }
+            let res = backup::restore_backup(workspace, id)?;
+            if let Some(pre) = res.pre_restore_backup_id {
+                println!("已自动备份当前状态: {pre}");
+            }
+            println!(
+                "已从 {} 恢复（{} 项资产，{} 个 profile）",
+                res.backup_id, res.restored_assets, res.restored_profiles
+            );
+            Ok(())
+        }
+        other => anyhow::bail!("未知 backup 子命令: {other}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1019,5 +1183,24 @@ mod tests {
         dispatch_in(&env.ws, "asset", &s(&["fav", "alias:zsh:gs", "on"])).unwrap();
         let (_, data2) = load_repo(&env.ws).unwrap();
         assert!(data2.asset(&AssetId::alias("zsh", "gs")).unwrap().favorite);
+
+        // 6. Workspace status/reindex + backup create/list/preview/restore
+        dispatch_in(&env.ws, "workspace", &s(&["status"])).unwrap();
+        dispatch_in(&env.ws, "workspace", &s(&["reindex"])).unwrap();
+        assert!(env.ws.index_file().is_file());
+
+        dispatch_in(&env.ws, "backup", &s(&["create", "--label", "e2e"])).unwrap();
+        let snaps = backup::list_backups(&env.ws).unwrap();
+        assert_eq!(snaps.len(), 1);
+        let snap_id = snaps[0].id.clone();
+
+        // Remove alias, then restore from backup.
+        dispatch_in(&env.ws, "alias", &s(&["rm", "gs", "--shell", "zsh"])).unwrap();
+        dispatch_in(&env.ws, "backup", &s(&["preview", &snap_id])).unwrap();
+        assert!(dispatch_in(&env.ws, "backup", &s(&["restore", &snap_id])).is_err());
+        dispatch_in(&env.ws, "backup", &s(&["restore", &snap_id, "--yes"])).unwrap();
+
+        let (_, restored) = load_repo(&env.ws).unwrap();
+        assert!(restored.asset(&AssetId::alias("zsh", "gs")).is_some());
     }
 }

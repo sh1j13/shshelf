@@ -4,6 +4,16 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **全局工作空间完善**（Sprint 06）：
+  - **资产索引**：`storage::index` 在每次保存后自动刷新 `<workspace>/store/index.json`（只保存轻量摘要与统计，绝不含环境变量值），并提供 `shshelf workspace status` / `reindex`。
+  - **手动备份与安全恢复**：`storage::backup` 与 `shshelf backup create|list|preview|restore` 支持带清单的手动快照、备份列表、恢复差异预览与合法性校验、恢复前自动生成 `pre-restore` 保护备份，以及旧 schema 版本自动迁移。
+  - **权限收紧与敏感信息保护**：`Guard::write_atomic_private` 在 Unix 下以 `0600` 权限原子写入 `assets.json`、`index.json`、`env.sh`、`aliases.sh` 与备份文件；`core::secret` 提供敏感脱敏与日志过滤，TUI Profile 面板与 Toast 默认隐藏敏感变量值（注意：隐藏显示与 `0600` 权限不等于加密存储，系统密钥环接入留待 Post-1.0）。
+- 单元测试 113 → 121（含旧 `Health` 缺 `deps` 与旧 v1 资产缺 `category` 的迁移回归测试）。
+
 ## [0.3.0] - 2026-12-17
 
 架构一致性版本：彻底移除旧存储实现，建立五类核心资产的统一管理机制与 CLI 子命令。

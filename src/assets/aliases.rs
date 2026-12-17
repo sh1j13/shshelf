@@ -176,7 +176,7 @@ pub fn export_aliases_sh(data: &WorkspaceData, workspace: &Workspace) -> anyhow:
 
     workspace
         .guard()
-        .write_atomic(&target, out.as_bytes())
+        .write_atomic_private(&target, out.as_bytes())
         .map_err(|d| anyhow::anyhow!("导出 aliases.sh 失败: {d}"))?;
     Ok(target)
 }

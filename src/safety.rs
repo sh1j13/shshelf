@@ -200,7 +200,23 @@ impl Guard {
     /// Write via a sibling temporary file and `rename`, so a crash mid-write can
     /// never leave a truncated file behind. The temporary file is created next to
     /// the target, which keeps the rename atomic (same filesystem).
+    #[allow(dead_code)]
     pub fn write_atomic(&self, path: &Path, contents: &[u8]) -> Result<(), Denied> {
+        self.write_atomic_inner(path, contents, false)
+    }
+
+    /// Atomically write a file with owner-only permissions (`0600` on Unix)
+    /// from creation, avoiding any window where sensitive data is world-readable.
+    pub fn write_atomic_private(&self, path: &Path, contents: &[u8]) -> Result<(), Denied> {
+        self.write_atomic_inner(path, contents, true)
+    }
+
+    fn write_atomic_inner(
+        &self,
+        path: &Path,
+        contents: &[u8],
+        private: bool,
+    ) -> Result<(), Denied> {
         if !self.allows(path) {
             return Err(Denied {
                 path: path.to_path_buf(),
@@ -224,7 +240,21 @@ impl Guard {
 
         let result = (|| -> std::io::Result<()> {
             use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)?;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            if private {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            #[cfg(unix)]
+            if private {
+                use std::os::unix::fs::PermissionsExt;
+                f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            #[cfg(not(unix))]
+            let _ = private;
             f.write_all(contents)?;
             f.sync_all()?;
             std::fs::rename(&tmp, path)
@@ -615,6 +645,22 @@ mod tests {
         let err = g.write_atomic(Path::new("/tmp/shshelf-atomic-should-not-exist"), b"x");
         assert!(err.is_err());
         assert!(!Path::new("/tmp/shshelf-atomic-should-not-exist").exists());
+        assert!(
+            g.write_atomic_private(Path::new("/tmp/shshelf-atomic-priv-nope"), b"x")
+                .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_private_write_sets_0600_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp_root("atomic-priv");
+        let g = Guard::new(root.to_path_buf());
+        let p = root.join("store/assets.json");
+        g.write_atomic_private(&p, b"{}").unwrap();
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

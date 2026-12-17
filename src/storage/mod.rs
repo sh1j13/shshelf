@@ -9,6 +9,8 @@
 //! the allowance below covers the parts managers and the UI don't drive yet.
 #![allow(dead_code)]
 
+pub mod backup;
+pub mod index;
 pub mod migration;
 pub mod repository;
 pub mod workspace;

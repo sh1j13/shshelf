@@ -369,4 +369,48 @@ mod import_tests {
             super::tests::legacy_json()
         );
     }
+
+    #[test]
+    fn v1_assets_without_category_and_legacy_health_without_deps_deserialize() {
+        // Health JSON written before PR #3 added `deps`: must default cleanly.
+        let old_health = r#"{"not_executable":false,"missing_interpreter":null,"missing_deps":[]}"#;
+        let parsed: crate::model::Health = serde_json::from_str(old_health).unwrap();
+        assert!(parsed.deps.is_empty());
+
+        // v1 assets.json without `category` field: repository auto-backups and migrates to v2.
+        let root = std::env::temp_dir().join("shshelf-v1-nocat-migrate");
+        let _ = std::fs::remove_dir_all(&root);
+        let ws = crate::storage::Workspace::at(&root);
+        ws.init().unwrap();
+        let _ws = TempWorkspace(ws.clone());
+
+        let v1_assets = r#"{
+          "schema_version": 1,
+          "assets": {
+            "alias:sh:gs": {
+              "id": "alias:sh:gs",
+              "name": "gs",
+              "data": {
+                "type": "alias",
+                "data": { "alias_name": "gs", "command": "git status" }
+              }
+            }
+          }
+        }"#;
+        ws.guard()
+            .write_atomic_private(&ws.assets_file(), v1_assets.as_bytes())
+            .unwrap();
+
+        let data = JsonRepository::new().load(&ws).unwrap();
+        assert_eq!(data.schema_version, SCHEMA_VERSION);
+        let a = data
+            .asset(&crate::core::asset::AssetId::alias("sh", "gs"))
+            .unwrap();
+        assert_eq!(a.category, "");
+        assert!(
+            !crate::storage::backup::list_backups(&ws)
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

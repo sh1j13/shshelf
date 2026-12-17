@@ -13,3 +13,4 @@
 pub mod asset;
 pub mod convert;
 pub mod query;
+pub mod secret;

@@ -6,7 +6,7 @@ use crate::core::query::AssetFilter;
 use crate::storage::repository::WorkspaceData;
 
 /// Mask shown when displaying a secret variable without explicit reveal.
-pub const SECRET_MASK: &str = "••••••••";
+pub const SECRET_MASK: &str = crate::core::secret::MASK;
 
 /// Default profile name when the caller does not specify one.
 pub const DEFAULT_PROFILE: &str = "default";

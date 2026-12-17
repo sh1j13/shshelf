@@ -933,7 +933,10 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect) {
                 Span::styled("    ", Style::default()),
                 Span::styled(v.key.clone(), Style::default().fg(WARN)),
                 Span::styled("=", Style::default().fg(FG)),
-                Span::styled(v.value.clone(), Style::default().fg(FG)),
+                Span::styled(
+                    crate::core::secret::mask_if_secret(&v.value, v.secret, false).to_string(),
+                    Style::default().fg(if v.secret { MUTED } else { FG }),
+                ),
             ]));
         }
     } else {

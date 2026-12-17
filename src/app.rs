@@ -800,15 +800,23 @@ impl App {
             return;
         };
         let mut vars = p.vars.clone();
-        match vars.iter_mut().find(|v| v.key == key) {
-            Some(v) => v.value = value.to_string(),
-            None => vars.push(crate::core::asset::ProfileVar {
-                key: key.to_string(),
-                value: value.to_string(),
-                enabled: true,
-                ..Default::default()
-            }),
-        }
+        let is_secret = match vars.iter_mut().find(|v| v.key == key) {
+            Some(v) => {
+                v.value = value.to_string();
+                v.secret
+            }
+            None => {
+                let s = crate::core::secret::is_likely_secret_key(key);
+                vars.push(crate::core::asset::ProfileVar {
+                    key: key.to_string(),
+                    value: value.to_string(),
+                    enabled: true,
+                    secret: s,
+                    ..Default::default()
+                });
+                s
+            }
+        };
         self.data.set_profile_vars(profile, vars);
         self.save();
         // Keep env.sh in sync with the active profile.
@@ -816,7 +824,8 @@ impl App {
             let _ =
                 ops::export_env_sh(&self.data, &self.workspace, &self.script_dir, &self.entries);
         }
-        self.notify(format!("{profile}: {key}={value}"), false);
+        let shown = crate::core::secret::mask_if_secret(value, is_secret, false);
+        self.notify(format!("{profile}: {key}={shown}"), false);
     }
 
     // ---- Trash ----------------------------------------------------------

@@ -165,7 +165,7 @@ pub fn export_env_sh_with_profile(
     }
 
     guard
-        .write(&env_sh, out.as_bytes())
+        .write_atomic_private(&env_sh, out.as_bytes())
         .map_err(|d| anyhow::anyhow!(d))?;
     Ok(env_sh)
 }
