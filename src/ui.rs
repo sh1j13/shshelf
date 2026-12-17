@@ -82,6 +82,7 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect, t: Theme) {
         .constraints([Constraint::Length(14), Constraint::Min(20)])
         .split(area);
 
+    let lang = app.lang();
     let logo = Paragraph::new(vec![
         Line::from(vec![
             Span::styled(" ◆ ", Style::default().fg(t.accent)),
@@ -91,13 +92,12 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect, t: Theme) {
             ),
         ]),
         Line::from(Span::styled(
-            " 脚本 · 环境",
+            lang.t(" 脚本 · 环境", " Scripts · Env"),
             Style::default().fg(t.muted).add_modifier(Modifier::DIM),
         )),
     ]);
     f.render_widget(logo, header[0]);
 
-    let lang = app.lang();
     let counts = match lang {
         crate::i18n::Lang::Zh => format!("{} / {} 项", app.filtered.len(), app.entries.len()),
         crate::i18n::Lang::En => format!("{} / {} items", app.filtered.len(), app.entries.len()),
@@ -136,20 +136,24 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect, t: Theme) {
 
     let search = if app.search.is_empty() {
         Line::from(Span::styled(
-            " 搜索: 按 / 或 s 筛选  ·  h/l 切栏  ·  a 新建脚本  ·  x 导出 env.sh",
+            lang.t(
+                " 搜索: 按 / 或 s 筛选  ·  h/l 切栏  ·  a 新建脚本  ·  x 导出 env.sh",
+                " Search: / or s filter  ·  h/l focus  ·  a new script  ·  x export env.sh",
+            ),
             Style::default().fg(t.muted).add_modifier(Modifier::DIM),
         ))
     } else {
+        let count_hint = match lang {
+            crate::i18n::Lang::Zh => format!("  ({} 个，按 Esc 清空)", app.filtered.len()),
+            crate::i18n::Lang::En => format!("  ({} matched, Esc to clear)", app.filtered.len()),
+        };
         Line::from(vec![
-            Span::styled(" 筛选 ", Style::default().fg(t.warn)),
+            Span::styled(lang.t(" 筛选 ", " Filter "), Style::default().fg(t.warn)),
             Span::styled(
                 app.search.clone(),
                 Style::default().fg(t.fg).add_modifier(Modifier::ITALIC),
             ),
-            Span::styled(
-                format!("  ({} 个，按 Esc 清空)", app.filtered.len()),
-                Style::default().fg(t.muted),
-            ),
+            Span::styled(count_hint, Style::default().fg(t.muted)),
         ])
     };
     if header[1].height >= 2 {
@@ -374,7 +378,7 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect, t: Theme) {
 
     if matches!(entry.kind, Kind::Variable | Kind::Alias) {
         lines.push(Line::from(vec![
-            label("值    "),
+            label(lang.t("值    ", "Value  ")),
             Span::styled(entry.path.display().to_string(), Style::default().fg(t.ok)),
         ]));
         if let Some(origin) = &entry.origin {
@@ -383,14 +387,14 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect, t: Theme) {
                 None => origin.display().to_string(),
             };
             lines.push(Line::from(vec![
-                label("位置  "),
+                label(lang.t("位置  ", "Where  ")),
                 Span::styled(loc, Style::default().fg(Color::Rgb(0xbb, 0x9a, 0xf7))),
             ]));
         }
         if let Some(raw) = &entry.raw_def {
             lines.push(Line::raw(""));
             lines.push(Line::from(Span::styled(
-                "原始定义",
+                lang.t("原始定义", "Definition"),
                 Style::default()
                     .fg(t.accent_dim)
                     .add_modifier(Modifier::BOLD),
@@ -402,12 +406,12 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect, t: Theme) {
         }
     } else {
         lines.push(Line::from(vec![
-            label("路径  "),
+            label(lang.t("路径  ", "Path   ")),
             Span::styled(entry.path.display().to_string(), Style::default().fg(t.ok)),
         ]));
         if let Some(origin) = &entry.origin {
             lines.push(Line::from(vec![
-                label("链接  "),
+                label(lang.t("链接  ", "Link   ")),
                 Span::styled(
                     origin.display().to_string(),
                     Style::default().fg(Color::Rgb(0xbb, 0x9a, 0xf7)),
@@ -415,38 +419,38 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect, t: Theme) {
             ]));
         }
         lines.push(Line::from(vec![
-            label("来源  "),
+            label(lang.t("来源  ", "Source ")),
             Span::styled(entry.source.label(), Style::default().fg(t.fg)),
             Span::raw("   "),
             label("PATH  "),
             Span::styled(
                 if entry.in_path {
-                    "✓ 已加入"
+                    lang.t("✓ 已加入", "✓ in PATH")
                 } else {
-                    "✗ 未加入"
+                    lang.t("✗ 未加入", "✗ not in PATH")
                 },
                 Style::default().fg(if entry.in_path { t.ok } else { t.err }),
             ),
         ]));
         if let Some(dir) = &entry.path_dir {
             lines.push(Line::from(vec![
-                label("目录  "),
+                label(lang.t("目录  ", "Dir    ")),
                 Span::styled(dir.display().to_string(), Style::default().fg(t.muted)),
             ]));
         }
         lines.push(Line::from(vec![
-            label("大小  "),
+            label(lang.t("大小  ", "Size   ")),
             Span::styled(
                 crate::model::human_size(entry.size),
                 Style::default().fg(t.fg),
             ),
             Span::raw("   "),
-            label("权限  "),
+            label(lang.t("权限  ", "Mode   ")),
             Span::styled(
                 if entry.executable {
-                    "可执行"
+                    lang.t("可执行", "executable")
                 } else {
-                    "不可执行"
+                    lang.t("不可执行", "not executable")
                 },
                 Style::default().fg(if entry.executable { t.ok } else { t.warn }),
             ),
@@ -457,7 +461,7 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect, t: Theme) {
         if let Some(dt) = chrono::DateTime::from_timestamp(ts, 0) {
             let local = dt.with_timezone(&chrono::Local);
             lines.push(Line::from(vec![
-                label("修改  "),
+                label(lang.t("修改  ", "Mtime  ")),
                 Span::styled(
                     local.format("%Y-%m-%d %H:%M").to_string(),
                     Style::default().fg(t.fg),
@@ -469,7 +473,10 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     if matches!(entry.kind, Kind::Script | Kind::Symlink | Kind::Binary) && entry.path.is_file() {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
-            "内容预览（h/l 切到此栏后 j/k 滚动）",
+            lang.t(
+                "内容预览（h/l 切到此栏后 j/k 滚动）",
+                "Preview (h/l focus, j/k scroll)",
+            ),
             Style::default()
                 .fg(t.accent_dim)
                 .add_modifier(Modifier::BOLD),
@@ -497,7 +504,10 @@ fn draw_preview(f: &mut Frame, app: &App, area: Rect, t: Theme) {
                 }
             }
             None => lines.push(Line::from(Span::styled(
-                "  (二进制文件，无法文本预览)",
+                lang.t(
+                    "  (二进制文件，无法文本预览)",
+                    "  (binary file, no text preview)",
+                ),
                 Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
             ))),
         }
@@ -577,21 +587,24 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
             )));
         }
         lines.push(Line::from(Span::styled(
-            "  (自动提取自脚本注释，按 n 编辑)",
+            lang.t(
+                "  (自动提取自脚本注释，按 n 编辑)",
+                "  (extracted from script comment, press n to edit)",
+            ),
             Style::default()
                 .fg(t.muted)
                 .add_modifier(Modifier::DIM | Modifier::ITALIC),
         )));
     } else {
         lines.push(Line::from(Span::styled(
-            "  未添加 — 按 n 编辑",
+            lang.t("  未添加 — 按 n 编辑", "  None — press n to edit"),
             Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
         )));
     }
     lines.push(Line::raw(""));
 
     lines.push(Line::from(Span::styled(
-        "启动命令",
+        lang.t("启动命令", "Launch Command"),
         Style::default()
             .fg(t.accent_dim)
             .add_modifier(Modifier::BOLD),
@@ -608,29 +621,38 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     // Health: only shown when something is wrong, plus the concrete fix.
     if !entry.health.is_ok() {
         lines.push(Line::from(Span::styled(
-            "健康检查",
+            lang.t("健康检查", "Health Check"),
             Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
         )));
         if entry.health.not_executable {
             lines.push(Line::from(vec![
-                Span::styled("  ⚠ 缺少执行权限", Style::default().fg(t.warn)),
-                Span::styled("   按 ", Style::default().fg(t.muted)),
+                Span::styled(
+                    lang.t("  ⚠ 缺少执行权限", "  ⚠ Missing +x permission"),
+                    Style::default().fg(t.warn),
+                ),
+                Span::styled(lang.t("   按 ", "   press "), Style::default().fg(t.muted)),
                 Span::styled(
                     "X",
                     Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(" 一键修复", Style::default().fg(t.muted)),
+                Span::styled(lang.t(" 一键修复", " to fix"), Style::default().fg(t.muted)),
             ]));
         }
         if let Some(interp) = &entry.health.missing_interpreter {
             lines.push(Line::from(vec![
-                Span::styled("  ⚠ 解释器不在 PATH: ", Style::default().fg(t.warn)),
+                Span::styled(
+                    lang.t("  ⚠ 解释器不在 PATH: ", "  ⚠ Missing interpreter: "),
+                    Style::default().fg(t.warn),
+                ),
                 Span::styled(interp.clone(), Style::default().fg(t.err)),
             ]));
         }
         if !entry.health.missing_deps.is_empty() {
             lines.push(Line::from(vec![
-                Span::styled("  ⚠ 缺少依赖: ", Style::default().fg(t.warn)),
+                Span::styled(
+                    lang.t("  ⚠ 缺少依赖: ", "  ⚠ Missing deps: "),
+                    Style::default().fg(t.warn),
+                ),
                 Span::styled(
                     entry.health.missing_deps.join(", "),
                     Style::default().fg(t.err),
@@ -643,7 +665,7 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     // Run history: time, duration, exit status.
     if let Some(run) = &meta.last_run {
         lines.push(Line::from(Span::styled(
-            "上次运行",
+            lang.t("上次运行", "Last Run"),
             Style::default()
                 .fg(t.accent_dim)
                 .add_modifier(Modifier::BOLD),
@@ -656,9 +678,18 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
             })
             .unwrap_or_else(|| "-".to_string());
         let (status, color) = match run.exit_code {
-            Some(0) => ("✓ 成功".to_string(), t.ok),
-            Some(code) => (format!("✗ 退出码 {code}"), t.err),
-            None => ("▶ tmux 运行中".to_string(), t.accent_dim),
+            Some(0) => (lang.t("✓ 成功", "✓ ok").to_string(), t.ok),
+            Some(code) => (
+                match lang {
+                    crate::i18n::Lang::Zh => format!("✗ 退出码 {code}"),
+                    crate::i18n::Lang::En => format!("✗ exit {code}"),
+                },
+                t.err,
+            ),
+            None => (
+                lang.t("▶ tmux 运行中", "▶ running in tmux").to_string(),
+                t.accent_dim,
+            ),
         };
         lines.push(Line::from(vec![
             Span::styled(format!("  {when}  "), Style::default().fg(t.fg)),
@@ -670,13 +701,13 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
         ]));
         if !run.args.trim().is_empty() {
             lines.push(Line::from(vec![
-                Span::styled("  参数  ", Style::default().fg(t.muted)),
+                Span::styled(lang.t("  参数  ", "  Args  "), Style::default().fg(t.muted)),
                 Span::styled(run.args.clone(), Style::default().fg(t.warn)),
             ]));
         }
         if !meta.param_history.is_empty() {
             lines.push(Line::from(vec![
-                Span::styled("  历史  ", Style::default().fg(t.muted)),
+                Span::styled(lang.t("  历史  ", "  Hist  "), Style::default().fg(t.muted)),
                 Span::styled(
                     meta.param_history
                         .iter()
@@ -694,7 +725,7 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     // Declared dependencies, pre-checked during scan so drawing stays I/O-free.
     if !entry.health.deps.is_empty() {
         lines.push(Line::from(Span::styled(
-            "依赖 (# deps:)",
+            lang.t("依赖 (# deps:)", "Deps (# deps:)"),
             Style::default()
                 .fg(t.accent_dim)
                 .add_modifier(Modifier::BOLD),
@@ -717,14 +748,14 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     }
 
     lines.push(Line::from(Span::styled(
-        "标签",
+        lang.t("标签", "Tags"),
         Style::default()
             .fg(t.accent_dim)
             .add_modifier(Modifier::BOLD),
     )));
     if meta.tags.is_empty() {
         lines.push(Line::from(Span::styled(
-            "  未设置 — 按 t 添加",
+            lang.t("  未设置 — 按 t 添加", "  None — press t to add"),
             Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
         )));
     } else {
@@ -743,14 +774,14 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
     lines.push(Line::raw(""));
 
     lines.push(Line::from(Span::styled(
-        "环境变量",
+        lang.t("环境变量", "Environment"),
         Style::default()
             .fg(t.accent_dim)
             .add_modifier(Modifier::BOLD),
     )));
     if meta.env.is_empty() {
         lines.push(Line::from(Span::styled(
-            "  无 — 按 E 添加",
+            lang.t("  无 — 按 E 添加", "  None — press E to add"),
             Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
         )));
     } else {
@@ -777,7 +808,10 @@ fn draw_details(f: &mut Frame, app: &App, area: Rect, t: Theme) {
         }
         if focused {
             lines.push(Line::from(Span::styled(
-                "  Space 开关 · e 改值 · d 删除 · E 新增",
+                lang.t(
+                    "  Space 开关 · e 改值 · d 删除 · E 新增",
+                    "  Space toggle · e edit · d del · E add",
+                ),
                 Style::default().fg(t.muted).add_modifier(Modifier::DIM),
             )));
         }
@@ -926,8 +960,12 @@ fn draw_input(f: &mut Frame, app: &App, input: &crate::app::Input, t: Theme) {
         .collect();
     lines.push(Line::raw(""));
     if input.kind == InputKind::NewScript {
+        let dest = match lang {
+            crate::i18n::Lang::Zh => format!("→ 将创建于 {}/", app.script_dir.display()),
+            crate::i18n::Lang::En => format!("→ Will create under {}/", app.script_dir.display()),
+        };
         lines.push(Line::from(Span::styled(
-            format!("→ 将创建于 {}/", app.script_dir.display()),
+            dest,
             Style::default().fg(t.muted).add_modifier(Modifier::DIM),
         )));
     } else if let Some(hint) = app.current().map(|e| format!("→ {}", e.name)) {
@@ -1096,6 +1134,7 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect, t: Theme) {
 }
 
 fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme) {
+    let lang = app.lang();
     let h = (app.data.profiles.len() as u16 + 8).min(area.height.saturating_sub(2));
     let popup = centered(area, 66, h.max(10));
     f.render_widget(Clear, popup);
@@ -1105,7 +1144,7 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme
         .border_style(Style::default().fg(t.accent))
         .style(Style::default().bg(Color::Rgb(0x1a, 0x1a, 0x28)))
         .title(Span::styled(
-            " 环境 profile ",
+            lang.t(" 环境 profile ", " Profiles "),
             Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(popup);
@@ -1115,7 +1154,10 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme
     lines.push(Line::raw(""));
     if app.data.profiles.is_empty() {
         lines.push(Line::from(Span::styled(
-            "  还没有 profile — 按 a 新建一个（比如 dev / prod）",
+            lang.t(
+                "  还没有 profile — 按 a 新建一个（比如 dev / prod）",
+                "  No profiles yet — press a to create one (e.g. dev / prod)",
+            ),
             Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
         )));
     }
@@ -1123,6 +1165,10 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme
         let active = app.data.active_profile.as_deref() == Some(p.name.as_str());
         let marker = if active { "●" } else { "○" };
         let cursor = if i == selected { "▐ " } else { "  " };
+        let var_count = match lang {
+            crate::i18n::Lang::Zh => format!("  {} 个变量", p.vars.len()),
+            crate::i18n::Lang::En => format!("  {} vars", p.vars.len()),
+        };
         let mut spans = vec![
             Span::styled(cursor, Style::default().fg(t.accent)),
             Span::styled(
@@ -1135,10 +1181,7 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme
                     .fg(if active { t.fg } else { t.muted })
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
-                format!("  {} 个变量", p.vars.len()),
-                Style::default().fg(t.muted),
-            ),
+            Span::styled(var_count, Style::default().fg(t.muted)),
         ];
         if !p.description.is_empty() {
             spans.push(Span::styled(
@@ -1155,8 +1198,12 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme
     }
     lines.push(Line::raw(""));
     if let Some(p) = app.data.active_profile() {
+        let active_label = match lang {
+            crate::i18n::Lang::Zh => format!("  当前激活: {}", p.name),
+            crate::i18n::Lang::En => format!("  Active: {}", p.name),
+        };
         lines.push(Line::from(Span::styled(
-            format!("  当前激活: {}", p.name),
+            active_label,
             Style::default().fg(t.ok),
         )));
         for v in p.active_vars().take(5) {
@@ -1172,19 +1219,23 @@ fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme
         }
     } else {
         lines.push(Line::from(Span::styled(
-            "  当前没有激活的 profile",
+            lang.t("  当前没有激活的 profile", "  No active profile"),
             Style::default().fg(t.muted),
         )));
     }
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled(
-        "  j/k 选择   Enter 激活   a 新建   v 加变量   d 删除   n 停用   Esc 关闭",
+        lang.t(
+            "  j/k 选择   Enter 激活   a 新建   v 加变量   d 删除   n 停用   Esc 关闭",
+            "  j/k select   Enter activate   a new   v add var   d del   n clear   Esc close",
+        ),
         Style::default().fg(t.muted),
     )));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
 fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme) {
+    let lang = app.lang();
     let h = (app.data.trash.len() as u16 + 8).min(area.height.saturating_sub(2));
     let popup = centered(area, 72, h.max(10));
     f.render_widget(Clear, popup);
@@ -1194,7 +1245,7 @@ fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme) {
         .border_style(Style::default().fg(t.warn))
         .style(Style::default().bg(Color::Rgb(0x1a, 0x1a, 0x28)))
         .title(Span::styled(
-            " 回收站 ",
+            lang.t(" 回收站 ", " Trash "),
             Style::default().fg(t.warn).add_modifier(Modifier::BOLD),
         ));
     let inner = block.inner(popup);
@@ -1204,7 +1255,10 @@ fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme) {
     lines.push(Line::raw(""));
     if app.data.trash.is_empty() {
         lines.push(Line::from(Span::styled(
-            "  空的 — 按 D 把选中的脚本移到这里，而不是直接删除",
+            lang.t(
+                "  空的 — 按 D 把选中的脚本移到这里，而不是直接删除",
+                "  Empty — press D to move a script here instead of deleting it",
+            ),
             Style::default().fg(t.muted).add_modifier(Modifier::ITALIC),
         )));
     }
@@ -1244,7 +1298,10 @@ fn draw_trash(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme) {
     }
     lines.push(Line::raw(""));
     lines.push(Line::from(Span::styled(
-        "  Enter 恢复   d 永久删除（不可撤销）   Esc 关闭",
+        lang.t(
+            "  Enter 恢复   d 永久删除（不可撤销）   Esc 关闭",
+            "  Enter restore   d purge (irreversible)   Esc close",
+        ),
         Style::default().fg(t.muted),
     )));
     f.render_widget(Paragraph::new(lines), inner);

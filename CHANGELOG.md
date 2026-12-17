@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] - 2026-12-17
+
+### Fixed
+
+- 补全英文模式（`en`）下顶部副标题/搜索提示、中栏预览字段、右栏详情标签及 Profile/回收站面板的剩余中文文案，消除中英文混显。
+
 ## [1.3.0] - 2026-12-17
 
 ### Added
