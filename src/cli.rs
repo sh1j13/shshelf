@@ -1,0 +1,1023 @@
+//! CLI subcommands for unified asset management across all five asset types.
+//!
+//! Hand-rolled parsing (no clap) to keep dependencies minimal and consistent
+//! with `main.rs`. Every subcommand loads and saves through [`JsonRepository`]
+//! against the active [`Workspace`].
+
+use std::path::PathBuf;
+
+use anyhow::Context;
+
+use crate::assets::{aliases, commands, compose, environment, scripts};
+use crate::core::asset::{AssetData, AssetId, AssetType};
+use crate::core::query::AssetFilter;
+use crate::launch::shell_quote;
+use crate::storage::Workspace;
+use crate::storage::repository::{AssetRepository, JsonRepository, WorkspaceData};
+use crate::ui;
+
+const SUBCOMMAND_HELP: &str = "\
+子命令（统一资产管理）:
+  asset   list|show|tag|category|fav|rm   统一管理所有五类资产
+  script  import|edit|rm                  托管脚本导入、编辑与删除
+  command sync|check                      索引 PATH 命令、版本与可用性检查
+  env     add|set|rm|list                 托管环境变量 CRUD（支持敏感标记与启停）
+  alias   add|set|rm|list|export          托管别名 CRUD 与 aliases.sh 导出
+  compose import|services|up|stop|restart|ps|logs|rm
+                                          Docker Compose 项目导入、服务查看与执行
+";
+
+pub fn subcommand_help() -> &'static str {
+    SUBCOMMAND_HELP
+}
+
+/// Returns `true` if `arg` is a recognized subcommand name.
+pub fn is_subcommand(arg: &str) -> bool {
+    matches!(
+        arg,
+        "asset" | "script" | "command" | "env" | "alias" | "compose"
+    )
+}
+
+/// Dispatch a subcommand using the default resolved workspace.
+pub fn dispatch(cmd: &str, args: &[String]) -> anyhow::Result<()> {
+    let workspace = Workspace::resolve();
+    workspace.init()?;
+    dispatch_in(&workspace, cmd, args)
+}
+
+/// Dispatch a subcommand against an explicit workspace (testable in isolation).
+pub fn dispatch_in(workspace: &Workspace, cmd: &str, args: &[String]) -> anyhow::Result<()> {
+    match cmd {
+        "asset" => cmd_asset(workspace, args),
+        "script" => cmd_script(workspace, args),
+        "command" => cmd_command(workspace, args),
+        "env" => cmd_env(workspace, args),
+        "alias" => cmd_alias(workspace, args),
+        "compose" => cmd_compose(workspace, args),
+        other => anyhow::bail!("未知子命令: {other}\n\n{SUBCOMMAND_HELP}"),
+    }
+}
+
+fn load_repo(workspace: &Workspace) -> anyhow::Result<(JsonRepository, WorkspaceData)> {
+    let repo = JsonRepository::new();
+    let data = repo.load(workspace)?;
+    Ok((repo, data))
+}
+
+fn parse_csv_tags(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+fn cmd_asset(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("--help");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+    let (repo, mut data) = load_repo(workspace)?;
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!(
+                "用法:\n  shshelf asset list [--type <t>] [--category <c>] [--tag <t>] [--fav] [--managed] [--query <q>]\n  shshelf asset show <id>\n  shshelf asset tag <id> <t1,t2,...>\n  shshelf asset category <id> <category>\n  shshelf asset fav <id> [on|off]\n  shshelf asset rm <id> [--purge]"
+            );
+            Ok(())
+        }
+        "list" => {
+            let mut filter = AssetFilter::all();
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--type" | "-t" => {
+                        let v = rest.get(i + 1).context("--type 需要参数")?;
+                        filter.asset_type =
+                            Some(v.parse::<AssetType>().map_err(anyhow::Error::msg)?);
+                        i += 2;
+                    }
+                    "--category" | "-c" => {
+                        filter.category =
+                            Some(rest.get(i + 1).context("--category 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--tag" => {
+                        filter.tag = Some(rest.get(i + 1).context("--tag 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--fav" => {
+                        filter.favorite_only = true;
+                        i += 1;
+                    }
+                    "--managed" => {
+                        filter.managed_only = true;
+                        i += 1;
+                    }
+                    "--query" | "-q" => {
+                        filter.query = rest.get(i + 1).context("--query 需要参数")?.clone();
+                        i += 2;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let items = data.list_assets(&filter);
+            if items.is_empty() {
+                println!("（没有匹配的资产）");
+                return Ok(());
+            }
+            println!(
+                "{:<10} {:<22} {:<10} {:<8} {:<6} ID",
+                "TYPE", "NAME", "CATEGORY", "STATUS", "MGD"
+            );
+            for a in items {
+                let fav = if a.favorite { "★" } else { " " };
+                println!(
+                    "{:<10} {}{:<21} {:<10} {:<8} {:<6} {}",
+                    a.asset_type().tag(),
+                    fav,
+                    ui::truncate(&a.name, 21),
+                    ui::truncate(&a.category, 10),
+                    a.status.label(),
+                    if a.managed { "yes" } else { "no" },
+                    a.id
+                );
+            }
+            Ok(())
+        }
+        "show" => {
+            let raw_id = rest.first().context("用法: shshelf asset show <id>")?;
+            let id: AssetId = raw_id.parse().map_err(anyhow::Error::msg)?;
+            let a = data
+                .asset(&id)
+                .ok_or_else(|| anyhow::anyhow!("找不到资产: {id}"))?;
+            println!("ID:       {}", a.id);
+            println!("名称:     {}", a.name);
+            println!("类型:     {}", a.asset_type().label());
+            println!("状态:     {}", a.status.label());
+            println!("托管:     {}", if a.managed { "是" } else { "否" });
+            println!("收藏:     {}", if a.favorite { "是" } else { "否" });
+            if !a.category.is_empty() {
+                println!("分类:     {}", a.category);
+            }
+            if !a.tags.is_empty() {
+                println!("标签:     {}", a.tags.join(", "));
+            }
+            if !a.description.is_empty() {
+                println!("说明:     {}", a.description);
+            }
+            match &a.data {
+                AssetData::Script(s) => {
+                    println!("路径:     {}", s.file_path.display());
+                    if let Some(ref interp) = s.interpreter {
+                        println!("解释器:   {interp}");
+                    }
+                }
+                AssetData::Command(c) => {
+                    println!("路径:     {}", c.executable_path.display());
+                    if let Some(ref v) = c.version {
+                        println!("版本:     {v}");
+                    }
+                }
+                AssetData::Environment(e) => {
+                    println!("Profile:  {}", e.profile_id);
+                    println!("键:       {}", e.key);
+                    println!("值:       {}", environment::display_value(e, false));
+                    println!("启用:     {}", if e.enabled { "是" } else { "否" });
+                    println!("敏感:     {}", if e.secret { "是" } else { "否" });
+                }
+                AssetData::Alias(al) => {
+                    println!("别名:     {}", al.alias_name);
+                    println!("命令:     {}", al.command);
+                    println!(
+                        "Shell:    {}",
+                        if al.shell.is_empty() { "sh" } else { &al.shell }
+                    );
+                    println!("启用:     {}", if al.enabled { "是" } else { "否" });
+                }
+                AssetData::Compose(c) => {
+                    println!("项目目录: {}", c.project_path.display());
+                    println!(
+                        "服务列表: {}",
+                        if c.services.is_empty() {
+                            "（无）".to_string()
+                        } else {
+                            c.services.join(", ")
+                        }
+                    );
+                }
+            }
+            Ok(())
+        }
+        "tag" => {
+            let raw_id = rest
+                .first()
+                .context("用法: shshelf asset tag <id> <t1,t2>")?;
+            let tags_raw = rest
+                .get(1)
+                .context("用法: shshelf asset tag <id> <t1,t2>")?;
+            let id: AssetId = raw_id.parse().map_err(anyhow::Error::msg)?;
+            data.set_asset_tags(&id, parse_csv_tags(tags_raw))?;
+            repo.save(workspace, &data)?;
+            println!("已更新标签: {id}");
+            Ok(())
+        }
+        "category" => {
+            let raw_id = rest
+                .first()
+                .context("用法: shshelf asset category <id> <category>")?;
+            let cat = rest
+                .get(1)
+                .context("用法: shshelf asset category <id> <category>")?;
+            let id: AssetId = raw_id.parse().map_err(anyhow::Error::msg)?;
+            data.set_asset_category(&id, cat)?;
+            repo.save(workspace, &data)?;
+            println!("已更新分类: {id} -> {cat}");
+            Ok(())
+        }
+        "fav" => {
+            let raw_id = rest
+                .first()
+                .context("用法: shshelf asset fav <id> [on|off]")?;
+            let id: AssetId = raw_id.parse().map_err(anyhow::Error::msg)?;
+            let target = match rest.get(1).map(String::as_str) {
+                Some("on") | Some("true") | Some("1") => true,
+                Some("off") | Some("false") | Some("0") => false,
+                None => {
+                    !data
+                        .asset(&id)
+                        .ok_or_else(|| anyhow::anyhow!("找不到资产: {id}"))?
+                        .favorite
+                }
+                Some(other) => anyhow::bail!("未知收藏状态: {other}（可选 on/off）"),
+            };
+            let now = data.set_asset_favorite(&id, target)?;
+            repo.save(workspace, &data)?;
+            println!("{}: {id}", if now { "已收藏" } else { "已取消收藏" });
+            Ok(())
+        }
+        "rm" => {
+            let raw_id = rest
+                .first()
+                .context("用法: shshelf asset rm <id> [--purge]")?;
+            let purge = rest.iter().any(|a| a == "--purge");
+            let id: AssetId = raw_id.parse().map_err(anyhow::Error::msg)?;
+            match id.asset_type {
+                AssetType::Script => {
+                    scripts::delete_script(workspace, &mut data, &id, purge)?;
+                }
+                AssetType::Compose => {
+                    compose::delete_compose_project(workspace, &mut data, &id, purge)?;
+                }
+                _ => {
+                    data.delete_asset(&id)?;
+                }
+            }
+            repo.save(workspace, &data)?;
+            println!("已删除资产: {id}");
+            Ok(())
+        }
+        other => anyhow::bail!("未知 asset 子命令: {other}"),
+    }
+}
+
+fn cmd_script(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("--help");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+    let (repo, mut data) = load_repo(workspace)?;
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!(
+                "用法:\n  shshelf script import <path> [--move] [--as <rel>] [--category <c>] [--tags <t1,t2>]\n  shshelf script edit <id> [--desc <d>] [--category <c>] [--tags <t1,t2>] [--workdir <dir>]\n  shshelf script rm <id> [--purge]"
+            );
+            Ok(())
+        }
+        "import" => {
+            let src = PathBuf::from(
+                rest.first()
+                    .context("用法: shshelf script import <path> [--move]")?,
+            );
+            let mut mode = scripts::ImportMode::Copy;
+            let mut target_rel: Option<String> = None;
+            let mut category: Option<String> = None;
+            let mut tags: Vec<String> = Vec::new();
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--move" => {
+                        mode = scripts::ImportMode::Move;
+                        i += 1;
+                    }
+                    "--as" => {
+                        target_rel = Some(rest.get(i + 1).context("--as 需要相对路径")?.clone());
+                        i += 2;
+                    }
+                    "--category" | "-c" => {
+                        category = Some(rest.get(i + 1).context("--category 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--tags" => {
+                        tags = parse_csv_tags(rest.get(i + 1).context("--tags 需要参数")?);
+                        i += 2;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let asset = scripts::import_script(
+                workspace,
+                &mut data,
+                &src,
+                mode,
+                target_rel.as_deref(),
+                category.as_deref(),
+                tags,
+            )?;
+            repo.save(workspace, &data)?;
+            println!("已导入托管脚本: {}", asset.id);
+            Ok(())
+        }
+        "edit" => {
+            let raw_id = rest.first().context("用法: shshelf script edit <id> ...")?;
+            let id: AssetId = raw_id.parse().map_err(anyhow::Error::msg)?;
+            let mut desc: Option<String> = None;
+            let mut cat: Option<String> = None;
+            let mut tags: Option<Vec<String>> = None;
+            let mut workdir: Option<Option<PathBuf>> = None;
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--desc" => {
+                        desc = Some(rest.get(i + 1).context("--desc 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--category" | "-c" => {
+                        cat = Some(rest.get(i + 1).context("--category 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--tags" => {
+                        tags = Some(parse_csv_tags(rest.get(i + 1).context("--tags 需要参数")?));
+                        i += 2;
+                    }
+                    "--workdir" => {
+                        let v = rest.get(i + 1).context("--workdir 需要参数")?;
+                        workdir = Some(if v.is_empty() {
+                            None
+                        } else {
+                            Some(PathBuf::from(v))
+                        });
+                        i += 2;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            scripts::edit_script(&mut data, &id, desc, cat, tags, workdir)?;
+            repo.save(workspace, &data)?;
+            println!("已更新脚本: {id}");
+            Ok(())
+        }
+        "rm" => {
+            let raw_id = rest
+                .first()
+                .context("用法: shshelf script rm <id> [--purge]")?;
+            let purge = rest.iter().any(|a| a == "--purge");
+            let id: AssetId = raw_id.parse().map_err(anyhow::Error::msg)?;
+            scripts::delete_script(workspace, &mut data, &id, purge)?;
+            repo.save(workspace, &data)?;
+            println!(
+                "已删除脚本: {id}{}",
+                if purge {
+                    ""
+                } else {
+                    "（托管文件已移入回收站）"
+                }
+            );
+            Ok(())
+        }
+        other => anyhow::bail!("未知 script 子命令: {other}"),
+    }
+}
+
+fn cmd_command(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("--help");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+    let (repo, mut data) = load_repo(workspace)?;
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!(
+                "用法:\n  shshelf command sync [--system] [--probe-version]\n  shshelf command check <id>"
+            );
+            Ok(())
+        }
+        "sync" => {
+            let include_system = rest.iter().any(|a| a == "--system");
+            let probe_ver = rest.iter().any(|a| a == "--probe-version");
+            let mut discovered = commands::discover_commands(include_system);
+            if probe_ver {
+                for a in &mut discovered {
+                    if let AssetData::Command(ref mut c) = a.data {
+                        c.version = commands::probe_version(&c.executable_path);
+                    }
+                }
+            }
+            let (added, updated) = commands::sync_commands(&mut data, discovered);
+            repo.save(workspace, &data)?;
+            println!("命令同步完成: 新增 {added}，更新 {updated}");
+            Ok(())
+        }
+        "check" => {
+            let raw_id = rest.first().context("用法: shshelf command check <id>")?;
+            let id: AssetId = raw_id.parse().map_err(anyhow::Error::msg)?;
+            let exists = |name: &str| crate::model::command_exists(name);
+            let mut status_label = "";
+            let mut version_out: Option<String> = None;
+            data.update_asset(&id, |a| {
+                let status = commands::check_availability(a, &exists);
+                status_label = status.label();
+                if let AssetData::Command(ref mut c) = a.data {
+                    if status.is_ok() {
+                        c.version = commands::probe_version(&c.executable_path);
+                        version_out = c.version.clone();
+                    }
+                }
+                Ok(())
+            })?;
+            repo.save(workspace, &data)?;
+            println!("状态: {status_label}");
+            if let Some(v) = version_out {
+                println!("版本: {v}");
+            }
+            Ok(())
+        }
+        other => anyhow::bail!("未知 command 子命令: {other}"),
+    }
+}
+
+fn cmd_env(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("--help");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+    let (repo, mut data) = load_repo(workspace)?;
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!(
+                "用法:\n  shshelf env add <key> <value> [--profile <p>] [--desc <d>] [--secret] [--disabled]\n  shshelf env set <key> [<value>] [--profile <p>] [--desc <d>] [--secret|--no-secret] [--enable|--disable]\n  shshelf env rm <key> [--profile <p>]\n  shshelf env list [--profile <p>] [--reveal]"
+            );
+            Ok(())
+        }
+        "add" => {
+            let key = rest
+                .first()
+                .context("用法: shshelf env add <key> <value>")?;
+            let value = rest.get(1).context("用法: shshelf env add <key> <value>")?;
+            let mut profile: Option<String> = None;
+            let mut desc = String::new();
+            let mut secret = false;
+            let mut enabled = true;
+            let mut i = 2;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--profile" | "-p" => {
+                        profile = Some(rest.get(i + 1).context("--profile 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--desc" => {
+                        desc = rest.get(i + 1).context("--desc 需要参数")?.clone();
+                        i += 2;
+                    }
+                    "--secret" => {
+                        secret = true;
+                        i += 1;
+                    }
+                    "--disabled" => {
+                        enabled = false;
+                        i += 1;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let asset = environment::create_env(
+                &mut data,
+                profile.as_deref(),
+                key,
+                value,
+                &desc,
+                secret,
+                enabled,
+            )?;
+            repo.save(workspace, &data)?;
+            println!("已添加环境变量: {}", asset.id);
+            Ok(())
+        }
+        "set" => {
+            let key = rest.first().context("用法: shshelf env set <key> ...")?;
+            let mut i = 1;
+            let mut value: Option<String> = None;
+            if let Some(next) = rest.get(1) {
+                if !next.starts_with("--") && next != "-p" {
+                    value = Some(next.clone());
+                    i = 2;
+                }
+            }
+            let mut profile: Option<String> = None;
+            let mut desc: Option<String> = None;
+            let mut secret: Option<bool> = None;
+            let mut enabled: Option<bool> = None;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--profile" | "-p" => {
+                        profile = Some(rest.get(i + 1).context("--profile 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--desc" => {
+                        desc = Some(rest.get(i + 1).context("--desc 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--secret" => {
+                        secret = Some(true);
+                        i += 1;
+                    }
+                    "--no-secret" => {
+                        secret = Some(false);
+                        i += 1;
+                    }
+                    "--enable" => {
+                        enabled = Some(true);
+                        i += 1;
+                    }
+                    "--disable" => {
+                        enabled = Some(false);
+                        i += 1;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let asset = environment::update_env(
+                &mut data,
+                profile.as_deref(),
+                key,
+                value,
+                desc,
+                secret,
+                enabled,
+            )?;
+            repo.save(workspace, &data)?;
+            println!("已更新环境变量: {}", asset.id);
+            Ok(())
+        }
+        "rm" => {
+            let key = rest
+                .first()
+                .context("用法: shshelf env rm <key> [--profile <p>]")?;
+            let mut profile: Option<String> = None;
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--profile" | "-p" => {
+                        profile = Some(rest.get(i + 1).context("--profile 需要参数")?.clone());
+                        i += 2;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let removed = environment::delete_env(&mut data, profile.as_deref(), key)?;
+            repo.save(workspace, &data)?;
+            println!("已删除环境变量: {}", removed.id);
+            Ok(())
+        }
+        "list" => {
+            let mut profile: Option<String> = None;
+            let mut reveal = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--profile" | "-p" => {
+                        profile = Some(rest.get(i + 1).context("--profile 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--reveal" => {
+                        reveal = true;
+                        i += 1;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let envs = environment::list_envs(&data, profile.as_deref());
+            if envs.is_empty() {
+                println!("（没有环境变量资产）");
+                return Ok(());
+            }
+            println!(
+                "{:<12} {:<22} {:<6} {:<6} VALUE",
+                "PROFILE", "KEY", "ON", "SEC"
+            );
+            for a in envs {
+                if let AssetData::Environment(e) = &a.data {
+                    println!(
+                        "{:<12} {:<22} {:<6} {:<6} {}",
+                        ui::truncate(&e.profile_id, 12),
+                        ui::truncate(&e.key, 22),
+                        if e.enabled { "✓" } else { "✗" },
+                        if e.secret { "✓" } else { "-" },
+                        environment::display_value(e, reveal)
+                    );
+                }
+            }
+            Ok(())
+        }
+        other => anyhow::bail!("未知 env 子命令: {other}"),
+    }
+}
+
+fn cmd_alias(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("--help");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+    let (repo, mut data) = load_repo(workspace)?;
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!(
+                "用法:\n  shshelf alias add <name> <command> [--shell <sh|bash|zsh>] [--desc <d>] [--disabled]\n  shshelf alias set <name> [<command>] [--shell <sh|bash|zsh>] [--desc <d>] [--enable|--disable]\n  shshelf alias rm <name> [--shell <sh|bash|zsh>]\n  shshelf alias list\n  shshelf alias export"
+            );
+            Ok(())
+        }
+        "add" => {
+            let name = rest
+                .first()
+                .context("用法: shshelf alias add <name> <command>")?;
+            let command = rest
+                .get(1)
+                .context("用法: shshelf alias add <name> <command>")?;
+            let mut shell = "sh".to_string();
+            let mut desc = String::new();
+            let mut enabled = true;
+            let mut i = 2;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--shell" => {
+                        shell = rest.get(i + 1).context("--shell 需要参数")?.clone();
+                        i += 2;
+                    }
+                    "--desc" => {
+                        desc = rest.get(i + 1).context("--desc 需要参数")?.clone();
+                        i += 2;
+                    }
+                    "--disabled" => {
+                        enabled = false;
+                        i += 1;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let asset = aliases::create_alias(&mut data, &shell, name, command, &desc, enabled)?;
+            repo.save(workspace, &data)?;
+            println!("已添加别名: {}", asset.id);
+            Ok(())
+        }
+        "set" => {
+            let name = rest.first().context("用法: shshelf alias set <name> ...")?;
+            let mut i = 1;
+            let mut command: Option<String> = None;
+            if let Some(next) = rest.get(1) {
+                if !next.starts_with("--") {
+                    command = Some(next.clone());
+                    i = 2;
+                }
+            }
+            let mut shell = "sh".to_string();
+            let mut desc: Option<String> = None;
+            let mut enabled: Option<bool> = None;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--shell" => {
+                        shell = rest.get(i + 1).context("--shell 需要参数")?.clone();
+                        i += 2;
+                    }
+                    "--desc" => {
+                        desc = Some(rest.get(i + 1).context("--desc 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--enable" => {
+                        enabled = Some(true);
+                        i += 1;
+                    }
+                    "--disable" => {
+                        enabled = Some(false);
+                        i += 1;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let asset = aliases::update_alias(&mut data, &shell, name, command, desc, enabled)?;
+            repo.save(workspace, &data)?;
+            println!("已更新别名: {}", asset.id);
+            Ok(())
+        }
+        "rm" => {
+            let name = rest
+                .first()
+                .context("用法: shshelf alias rm <name> [--shell <sh|bash|zsh>]")?;
+            let mut shell = "sh".to_string();
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--shell" => {
+                        shell = rest.get(i + 1).context("--shell 需要参数")?.clone();
+                        i += 2;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let removed = aliases::delete_alias(&mut data, &shell, name)?;
+            repo.save(workspace, &data)?;
+            println!("已删除别名: {}", removed.id);
+            Ok(())
+        }
+        "list" => {
+            let list = aliases::list_aliases(&data);
+            if list.is_empty() {
+                println!("（没有别名资产）");
+                return Ok(());
+            }
+            println!("{:<8} {:<16} {:<6} COMMAND", "SHELL", "ALIAS", "ON");
+            for a in list {
+                if let AssetData::Alias(al) = &a.data {
+                    println!(
+                        "{:<8} {:<16} {:<6} {}",
+                        if al.shell.is_empty() { "sh" } else { &al.shell },
+                        ui::truncate(&al.alias_name, 16),
+                        if al.enabled { "✓" } else { "✗" },
+                        al.command
+                    );
+                }
+            }
+            Ok(())
+        }
+        "export" => {
+            let out = aliases::export_aliases_sh(&data, workspace)?;
+            println!("已生成: {}", out.display());
+            println!(
+                "如需在 shell 中生效，可手动将以下内容加入 ~/.zshrc 或 ~/.bashrc:\n  source {}",
+                shell_quote(&out.display().to_string())
+            );
+            Ok(())
+        }
+        other => anyhow::bail!("未知 alias 子命令: {other}"),
+    }
+}
+
+fn cmd_compose(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("--help");
+    let rest = if args.is_empty() { &[] } else { &args[1..] };
+    let (repo, mut data) = load_repo(workspace)?;
+
+    match sub {
+        "-h" | "--help" | "help" => {
+            println!(
+                "用法:\n  shshelf compose import <dir> [--name <name>] [--category <c>] [--tags <t1,t2>]\n  shshelf compose services <id|name>\n  shshelf compose up|stop|restart|ps|logs <id|name> [extra args...]\n  shshelf compose rm <id|name> [--delete-files]"
+            );
+            Ok(())
+        }
+        "import" => {
+            let dir = PathBuf::from(
+                rest.first()
+                    .context("用法: shshelf compose import <dir> [--name <name>]")?,
+            );
+            let mut name: Option<String> = None;
+            let mut category: Option<String> = None;
+            let mut tags: Vec<String> = Vec::new();
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--name" | "-n" => {
+                        name = Some(rest.get(i + 1).context("--name 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--category" | "-c" => {
+                        category = Some(rest.get(i + 1).context("--category 需要参数")?.clone());
+                        i += 2;
+                    }
+                    "--tags" => {
+                        tags = parse_csv_tags(rest.get(i + 1).context("--tags 需要参数")?);
+                        i += 2;
+                    }
+                    other => anyhow::bail!("未知参数: {other}"),
+                }
+            }
+            let asset = compose::import_compose_project(
+                workspace,
+                &mut data,
+                &dir,
+                name.as_deref(),
+                category.as_deref(),
+                tags,
+            )?;
+            repo.save(workspace, &data)?;
+            println!("已导入 Compose 项目: {}", asset.id);
+            if let AssetData::Compose(c) = &asset.data {
+                println!(
+                    "服务列表: {}",
+                    if c.services.is_empty() {
+                        "（无）".to_string()
+                    } else {
+                        c.services.join(", ")
+                    }
+                );
+            }
+            Ok(())
+        }
+        "services" => {
+            let target = rest
+                .first()
+                .context("用法: shshelf compose services <id|name>")?;
+            let asset = compose::resolve_compose_asset(&data, target)?;
+            if let AssetData::Compose(c) = &asset.data {
+                if c.services.is_empty() {
+                    println!("（未解析到服务）");
+                } else {
+                    for s in &c.services {
+                        println!("{s}");
+                    }
+                }
+            }
+            Ok(())
+        }
+        "up" | "stop" | "restart" | "ps" | "logs" => {
+            let target = rest.first().context(format!(
+                "用法: shshelf compose {sub} <id|name> [extra args...]"
+            ))?;
+            let action = match sub {
+                "up" => compose::ComposeAction::Up,
+                "stop" => compose::ComposeAction::Stop,
+                "restart" => compose::ComposeAction::Restart,
+                "ps" => compose::ComposeAction::Ps,
+                "logs" => compose::ComposeAction::Logs,
+                _ => unreachable!(),
+            };
+            let asset = compose::resolve_compose_asset(&data, target)?.clone();
+            let extra = if rest.len() > 1 { &rest[1..] } else { &[] };
+            let record = compose::run_compose_action(&asset, action, extra)?;
+            let exit = record.exit_code;
+            data.update_asset(&asset.id, |a| {
+                a.record_run(record, 10);
+                Ok(())
+            })?;
+            repo.save(workspace, &data)?;
+            if let Some(code) = exit {
+                if code != 0 {
+                    anyhow::bail!("docker compose {sub} 退出码: {code}");
+                }
+            }
+            Ok(())
+        }
+        "rm" => {
+            let target = rest
+                .first()
+                .context("用法: shshelf compose rm <id|name> [--delete-files]")?;
+            let delete_files = rest.iter().any(|a| a == "--delete-files" || a == "--purge");
+            let id = compose::resolve_compose_asset(&data, target)?.id.clone();
+            compose::delete_compose_project(workspace, &mut data, &id, delete_files)?;
+            repo.save(workspace, &data)?;
+            println!("已删除 Compose 项目: {id}");
+            Ok(())
+        }
+        other => anyhow::bail!("未知 compose 子命令: {other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static SEQ: AtomicUsize = AtomicUsize::new(0);
+
+    struct TempCli {
+        ws: Workspace,
+        ext: PathBuf,
+    }
+
+    impl TempCli {
+        fn new(name: &str) -> Self {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let base =
+                std::env::temp_dir().join(format!("shshelf-cli-{name}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&base);
+            let ws = Workspace::at(base.join("ws"));
+            ws.init().unwrap();
+            let ext = base.join("ext");
+            std::fs::create_dir_all(&ext).unwrap();
+            Self { ws, ext }
+        }
+    }
+
+    impl Drop for TempCli {
+        fn drop(&mut self) {
+            if let Some(parent) = self.ws.root().parent() {
+                let _ = std::fs::remove_dir_all(parent);
+            }
+        }
+    }
+
+    fn s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|x| (*x).to_string()).collect()
+    }
+
+    #[test]
+    fn cli_end_to_end_across_script_env_alias_compose_and_asset() {
+        let env = TempCli::new("e2e");
+
+        // 1. Script import
+        let script = env.ext.join("deploy.sh");
+        std::fs::write(&script, "#!/usr/bin/env bash\n# 部署脚本\necho deploy\n").unwrap();
+        dispatch_in(
+            &env.ws,
+            "script",
+            &s(&[
+                "import",
+                &script.display().to_string(),
+                "--category",
+                "ops",
+                "--tags",
+                "deploy,ci",
+            ]),
+        )
+        .unwrap();
+
+        // 2. Env add + set
+        dispatch_in(
+            &env.ws,
+            "env",
+            &s(&[
+                "add",
+                "DB_PASS",
+                "topsecret",
+                "--profile",
+                "prod",
+                "--secret",
+            ]),
+        )
+        .unwrap();
+        dispatch_in(
+            &env.ws,
+            "env",
+            &s(&["set", "DB_PASS", "--profile", "prod", "--disable"]),
+        )
+        .unwrap();
+
+        // 3. Alias add + export
+        dispatch_in(
+            &env.ws,
+            "alias",
+            &s(&["add", "gs", "git status", "--shell", "zsh"]),
+        )
+        .unwrap();
+        dispatch_in(&env.ws, "alias", &s(&["export"])).unwrap();
+        assert!(env.ws.aliases_sh_file().is_file());
+
+        // 4. Compose import + services
+        let comp = env.ext.join("stack");
+        std::fs::create_dir_all(&comp).unwrap();
+        std::fs::write(
+            comp.join("compose.yaml"),
+            "services:\n  web:\n    image: nginx\n  db:\n    image: postgres\n",
+        )
+        .unwrap();
+        dispatch_in(
+            &env.ws,
+            "compose",
+            &s(&["import", &comp.display().to_string(), "--category", "infra"]),
+        )
+        .unwrap();
+        dispatch_in(&env.ws, "compose", &s(&["services", "stack"])).unwrap();
+
+        // 5. Unified asset metadata + query via repository
+        let (_, data) = load_repo(&env.ws).unwrap();
+        assert_eq!(data.list_assets(&AssetFilter::all()).len(), 4);
+        assert_eq!(
+            data.list_assets(&AssetFilter::of_type(AssetType::Script))
+                .len(),
+            1
+        );
+        assert_eq!(
+            data.list_assets(&AssetFilter::of_type(AssetType::Environment))
+                .len(),
+            1
+        );
+        assert_eq!(
+            data.list_assets(&AssetFilter::of_type(AssetType::Alias))
+                .len(),
+            1
+        );
+        assert_eq!(
+            data.list_assets(&AssetFilter::of_type(AssetType::Compose))
+                .len(),
+            1
+        );
+
+        // Toggle favorite via unified `asset fav`
+        dispatch_in(&env.ws, "asset", &s(&["fav", "alias:zsh:gs", "on"])).unwrap();
+        let (_, data2) = load_repo(&env.ws).unwrap();
+        assert!(data2.asset(&AssetId::alias("zsh", "gs")).unwrap().favorite);
+    }
+}

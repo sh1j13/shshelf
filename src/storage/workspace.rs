@@ -92,6 +92,11 @@ impl Workspace {
         self.root.join("env.sh")
     }
 
+    /// The generated shell alias file the user can `source`.
+    pub fn aliases_sh_file(&self) -> PathBuf {
+        self.root.join("aliases.sh")
+    }
+
     /// The link farm: one extension-less symlink per script, added to PATH.
     pub fn bin_dir(&self) -> PathBuf {
         self.root.join("bin")

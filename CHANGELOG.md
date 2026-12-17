@@ -4,7 +4,20 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-17
+
+架构一致性版本：彻底移除旧存储实现，建立五类核心资产的统一管理机制与 CLI 子命令。
+
+### Added
+
+- **统一资产管理与查询**（Sprint 05）：`core::query` 提供跨五类资产的统一筛选、模糊搜索、分类与标签聚合；`WorkspaceData` 提供统一的 `create_asset` / `upsert_asset` / `update_asset` / `delete_asset` 与类型边界校验。
+- **五类资产管理模块**（`src/assets/`）：
+  - **Scripts**：复制/移动导入到 `<workspace>/assets/scripts/`（移动导入受 `Guard` 边界保护）、编辑、回收站/彻底删除，并同步纳入 `bin/` 软链农场。
+  - **Commands**：按规范路径去重发现 `$PATH` 命令、可用性检查与版本探测，严格保持只索引不托管。
+  - **Environment**：托管环境变量 CRUD、启用/停用、敏感标记与默认脱敏显示，同步导出到 `env.sh`。
+  - **Aliases**：托管别名 CRUD、支持 `sh` / `bash` / `zsh` 区分，单独导出到 `<workspace>/aliases.sh`（带 Shell 运行时守卫）。
+  - **Compose**：目录级导入到 `<workspace>/assets/compose/`（拒绝符号链接逃逸）、零依赖 YAML 服务列表解析，以及 `up` / `stop` / `restart` / `ps` / `logs` 生命周期执行与运行记录。
+- **CLI 子命令**（`src/cli.rs`）：新增 `asset` / `script` / `command` / `env` / `alias` / `compose` 子命令及 `--export-aliases` 选项。
 
 ### Changed
 
@@ -14,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - v0.2.0 工作空间内的 `store/store.json` 会在首次启动时自动导入（先备份）。
 - 删除旧的 `store::Store`；`env.sh` 导出与回收站操作移入 `ops` 模块，
   仍全部经 `Guard` 写入，环境变量名校验保留。
+- 单元测试 82 → 113。
 
 ## [0.2.0] - 2026-12-15
 

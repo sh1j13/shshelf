@@ -57,6 +57,52 @@ impl AssetType {
     }
 }
 
+impl std::str::FromStr for AssetType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "script" | "scripts" => Ok(AssetType::Script),
+            "command" | "commands" | "cmd" => Ok(AssetType::Command),
+            "env" | "environment" | "environments" => Ok(AssetType::Environment),
+            "alias" | "aliases" => Ok(AssetType::Alias),
+            "compose" | "docker-compose" => Ok(AssetType::Compose),
+            other => Err(format!(
+                "未知资产类型: {other}（可选: script, command, env, alias, compose）"
+            )),
+        }
+    }
+}
+
+/// Validate a shell alias name: must be non-empty and free of whitespace,
+/// quotes, `=`, and shell metacharacters so exporting to `aliases.sh` is safe.
+pub fn is_valid_alias_name(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    !name.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '=' | '\'' | '"' | '`' | '$' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '\\' | '/'
+            )
+            || c.is_control()
+    })
+}
+
+/// Supported shell targets for managed aliases. Empty means POSIX-portable
+/// (loaded in both bash and zsh).
+pub fn normalize_alias_shell(shell: &str) -> Result<String, String> {
+    match shell.trim().to_ascii_lowercase().as_str() {
+        "" | "sh" | "all" | "any" => Ok(String::new()),
+        "bash" => Ok("bash".to_string()),
+        "zsh" => Ok("zsh".to_string()),
+        other => Err(format!(
+            "不支持的 shell 类型: {other}（可选: sh, bash, zsh）"
+        )),
+    }
+}
+
 /// Availability, as last observed. `Unknown` means "not checked yet", which is
 /// deliberately distinct from `Unavailable`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -367,6 +413,9 @@ pub struct Asset {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// Optional single category for grouping (e.g. `backup`, `dev`, `ops`).
+    #[serde(default)]
+    pub category: String,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -406,6 +455,7 @@ impl Asset {
             id,
             name: name.into(),
             description: String::new(),
+            category: String::new(),
             tags: Vec::new(),
             favorite: false,
             status: AssetStatus::Unknown,
@@ -438,6 +488,67 @@ impl Asset {
             self.param_history.truncate(limit);
         }
         self.last_run = Some(record);
+    }
+
+    /// Update `updated_at` (and initialize `created_at` when unset).
+    pub fn touch(&mut self, now_unix: i64) {
+        if self.created_at == 0 {
+            self.created_at = now_unix;
+        }
+        self.updated_at = now_unix;
+    }
+
+    /// Enforce per-type data boundaries before persisting.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("资产名称不能为空".to_string());
+        }
+        if self.id.asset_type != self.data.asset_type() {
+            return Err(format!(
+                "资产 ID 类型 ({}) 与数据类型 ({}) 不一致",
+                self.id.asset_type.tag(),
+                self.data.asset_type().tag()
+            ));
+        }
+        match &self.data {
+            AssetData::Script(d) => {
+                if d.file_path.as_os_str().is_empty() {
+                    return Err("脚本路径不能为空".to_string());
+                }
+            }
+            AssetData::Command(d) => {
+                if d.executable_path.as_os_str().is_empty() {
+                    return Err("命令可执行路径不能为空".to_string());
+                }
+                // Commands are strictly indexed, never managed/copied by shshelf.
+                if self.managed {
+                    return Err("系统命令是索引型资产，不能标记为托管".to_string());
+                }
+            }
+            AssetData::Environment(d) => {
+                if !crate::model::is_valid_env_key(&d.key) {
+                    return Err(format!("无效的环境变量名: {}", d.key));
+                }
+            }
+            AssetData::Alias(d) => {
+                if !is_valid_alias_name(&d.alias_name) {
+                    return Err(format!("无效的别名名称: {}", d.alias_name));
+                }
+                if d.command.trim().is_empty() {
+                    return Err("别名对应的命令不能为空".to_string());
+                }
+                normalize_alias_shell(&d.shell)?;
+            }
+            AssetData::Compose(d) => {
+                if d.project_name.trim().is_empty() {
+                    return Err("Compose 项目名称不能为空".to_string());
+                }
+                if d.project_path.as_os_str().is_empty() {
+                    return Err("Compose 项目目录不能为空".to_string());
+                }
+            }
+        }
+        Ok(())
     }
 }
 

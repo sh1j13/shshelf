@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::core::asset::{Asset, AssetId, Profile, ProfileVar};
+use crate::core::query::{AssetFilter, collect_categories, collect_tags, filter_assets};
 use crate::storage::Workspace;
 use crate::storage::migration;
 
@@ -78,6 +79,123 @@ impl WorkspaceData {
 
     pub fn asset_mut(&mut self, id: &AssetId) -> Option<&mut Asset> {
         self.assets.get_mut(id)
+    }
+
+    /// Unified list/search across all five asset types.
+    pub fn list_assets(&self, filter: &AssetFilter) -> Vec<&Asset> {
+        filter_assets(self.assets.values(), filter)
+    }
+
+    /// All non-empty tags in the workspace with asset counts.
+    pub fn all_tags(&self) -> Vec<(String, usize)> {
+        collect_tags(self.assets.values())
+    }
+
+    /// All non-empty categories in the workspace with asset counts.
+    pub fn all_categories(&self) -> Vec<(String, usize)> {
+        collect_categories(self.assets.values())
+    }
+
+    /// Create a new asset after validating its type boundary. Fails if an asset
+    /// with the same [`AssetId`] already exists.
+    pub fn create_asset(&mut self, mut asset: Asset) -> anyhow::Result<&Asset> {
+        asset.validate().map_err(anyhow::Error::msg)?;
+        if self.assets.contains_key(&asset.id) {
+            anyhow::bail!("资产已存在: {}", asset.id);
+        }
+        asset.touch(now_unix());
+        let id = asset.id.clone();
+        self.assets.insert(id.clone(), asset);
+        Ok(self.assets.get(&id).expect("just inserted"))
+    }
+
+    /// Insert or replace an asset after validating it, preserving `created_at`
+    /// when updating an existing record.
+    pub fn upsert_asset(&mut self, mut asset: Asset) -> anyhow::Result<&Asset> {
+        asset.validate().map_err(anyhow::Error::msg)?;
+        if let Some(prev) = self.assets.get(&asset.id) {
+            if asset.created_at == 0 {
+                asset.created_at = prev.created_at;
+            }
+        }
+        asset.touch(now_unix());
+        let id = asset.id.clone();
+        self.assets.insert(id.clone(), asset);
+        Ok(self.assets.get(&id).expect("just inserted"))
+    }
+
+    /// Update an existing asset in place, re-validating before committing.
+    pub fn update_asset<F>(&mut self, id: &AssetId, f: F) -> anyhow::Result<&Asset>
+    where
+        F: FnOnce(&mut Asset) -> anyhow::Result<()>,
+    {
+        let mut candidate = self
+            .assets
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("找不到资产: {id}"))?;
+        f(&mut candidate)?;
+        candidate.validate().map_err(anyhow::Error::msg)?;
+        candidate.touch(now_unix());
+        self.assets.insert(id.clone(), candidate);
+        Ok(self.assets.get(id).expect("just updated"))
+    }
+
+    /// Remove an asset from the repository by id.
+    pub fn delete_asset(&mut self, id: &AssetId) -> anyhow::Result<Asset> {
+        self.assets
+            .remove(id)
+            .ok_or_else(|| anyhow::anyhow!("找不到资产: {id}"))
+    }
+
+    /// Unified metadata setters by [`AssetId`], shared by all five asset types.
+    pub fn set_asset_description(
+        &mut self,
+        id: &AssetId,
+        description: impl Into<String>,
+    ) -> anyhow::Result<()> {
+        let desc = description.into();
+        self.update_asset(id, |a| {
+            a.description = desc;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub fn set_asset_category(
+        &mut self,
+        id: &AssetId,
+        category: impl Into<String>,
+    ) -> anyhow::Result<()> {
+        let cat = category.into().trim().to_string();
+        self.update_asset(id, |a| {
+            a.category = cat;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub fn set_asset_tags(&mut self, id: &AssetId, tags: Vec<String>) -> anyhow::Result<()> {
+        let cleaned: Vec<String> = tags
+            .into_iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        self.update_asset(id, |a| {
+            a.tags = cleaned;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    pub fn set_asset_favorite(&mut self, id: &AssetId, favorite: bool) -> anyhow::Result<bool> {
+        let mut state = false;
+        self.update_asset(id, |a| {
+            a.favorite = favorite;
+            state = a.favorite;
+            Ok(())
+        })?;
+        Ok(state)
     }
 
     /// Find an asset by any of its `legacy_ids`.
@@ -189,7 +307,16 @@ impl WorkspaceData {
             .iter()
             .map(|entry| {
                 let meta = self.meta_for(entry);
-                let asset = crate::core::convert::asset_from_entry(entry, &meta);
+                let mut asset = crate::core::convert::asset_from_entry(entry, &meta);
+                // Preserve fields that live only on `Asset` (not `Meta`), such as
+                // category, managed flag, timestamps, and unknown extra fields.
+                if let Some(prev) = self.assets.get(&asset.id) {
+                    asset.category = prev.category.clone();
+                    asset.managed = prev.managed;
+                    asset.created_at = prev.created_at;
+                    asset.updated_at = prev.updated_at;
+                    asset.extra = prev.extra.clone();
+                }
                 (asset.id.clone(), asset)
             })
             .collect();
@@ -313,6 +440,13 @@ impl AssetRepository for JsonRepository {
             .map_err(|d| anyhow::anyhow!("保存失败: {d}"))?;
         Ok(())
     }
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 /// Write a timestamped backup of `path` inside the workspace's `backups/`.
@@ -640,5 +774,100 @@ mod metadata_tests {
         data.set_active_profile("dev");
         assert!(data.remove_profile("dev"));
         assert_eq!(data.active_profile, None);
+    }
+
+    #[test]
+    fn unified_crud_validates_boundaries_and_persists_all_five_types() {
+        use crate::core::asset::{
+            AliasData, AssetData, CommandData, ComposeData, EnvironmentData, ScriptData,
+        };
+        let mut data = WorkspaceData::new();
+
+        // Command marked managed must be rejected.
+        let mut bad_cmd = Asset::new(
+            AssetId::command("/usr/bin/git"),
+            "git",
+            AssetData::Command(CommandData {
+                executable_path: "/usr/bin/git".into(),
+                ..Default::default()
+            }),
+        );
+        bad_cmd.managed = true;
+        assert!(data.create_asset(bad_cmd).is_err());
+
+        // Valid assets of all five types go through the exact same CRUD API.
+        let s_id = AssetId::script("/ws/assets/scripts/a.sh");
+        data.create_asset(Asset::new(
+            s_id.clone(),
+            "a.sh",
+            AssetData::Script(ScriptData {
+                file_path: "/ws/assets/scripts/a.sh".into(),
+                ..Default::default()
+            }),
+        ))
+        .unwrap();
+        // Duplicate create is rejected.
+        assert!(
+            data.create_asset(Asset::new(
+                s_id.clone(),
+                "a.sh",
+                AssetData::Script(ScriptData {
+                    file_path: "/ws/assets/scripts/a.sh".into(),
+                    ..Default::default()
+                }),
+            ))
+            .is_err()
+        );
+
+        data.create_asset(Asset::new(
+            AssetId::command("/usr/bin/git"),
+            "git",
+            AssetData::Command(CommandData {
+                executable_path: "/usr/bin/git".into(),
+                ..Default::default()
+            }),
+        ))
+        .unwrap();
+        data.create_asset(Asset::new(
+            AssetId::environment("dev", "FOO"),
+            "FOO",
+            AssetData::Environment(EnvironmentData {
+                key: "FOO".into(),
+                value: "bar".into(),
+                profile_id: "dev".into(),
+                ..Default::default()
+            }),
+        ))
+        .unwrap();
+        data.create_asset(Asset::new(
+            AssetId::alias("sh", "gs"),
+            "gs",
+            AssetData::Alias(AliasData {
+                alias_name: "gs".into(),
+                command: "git status".into(),
+                shell: String::new(),
+                enabled: true,
+            }),
+        ))
+        .unwrap();
+        data.create_asset(Asset::new(
+            AssetId::compose("/ws/assets/compose/demo"),
+            "demo",
+            AssetData::Compose(ComposeData {
+                project_name: "demo".into(),
+                project_path: "/ws/assets/compose/demo".into(),
+                ..Default::default()
+            }),
+        ))
+        .unwrap();
+
+        data.set_asset_category(&s_id, "ops").unwrap();
+        data.set_asset_tags(&s_id, vec!["daily".into()]).unwrap();
+        assert_eq!(data.all_categories(), vec![("ops".into(), 1)]);
+        assert_eq!(data.all_tags(), vec![("daily".into(), 1)]);
+        assert_eq!(data.list_assets(&AssetFilter::all()).len(), 5);
+
+        data.delete_asset(&s_id).unwrap();
+        assert_eq!(data.list_assets(&AssetFilter::all()).len(), 4);
     }
 }

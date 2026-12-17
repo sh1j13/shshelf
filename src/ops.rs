@@ -72,7 +72,7 @@ pub fn export_env_sh_with_profile(
     ));
 
     // Build the link farm: one extension-less name per script.
-    let links = sync_script_links(workspace, script_dir, entries)?;
+    let links = sync_script_links(data, workspace, script_dir, entries)?;
 
     out.push_str("# 脚本统一通过工作空间的 bin/ 暴露，只往 PATH 加这一个目录\n");
     let d = shell_quote(&bin_dir.display().to_string());
@@ -115,6 +115,33 @@ pub fn export_env_sh_with_profile(
         out.push('\n');
     }
 
+    // Export managed Environment assets matching the active/override profile
+    // (or `default` when no profile is active).
+    let active_profile_name = profile_override
+        .or_else(|| chosen.map(|p| p.name.as_str()))
+        .unwrap_or(crate::assets::environment::DEFAULT_PROFILE);
+    let managed_envs: Vec<_> =
+        crate::assets::environment::list_envs(data, Some(active_profile_name))
+            .into_iter()
+            .filter_map(|a| match &a.data {
+                crate::core::asset::AssetData::Environment(e)
+                    if a.managed && e.enabled && crate::model::is_valid_env_key(&e.key) =>
+                {
+                    Some(e)
+                }
+                _ => None,
+            })
+            .collect();
+    if !managed_envs.is_empty() {
+        out.push_str(&format!(
+            "# 托管环境变量 (profile: {active_profile_name})\n"
+        ));
+        for e in managed_envs {
+            out.push_str(&format!("export {}={}\n", e.key, shell_quote(&e.value)));
+        }
+        out.push('\n');
+    }
+
     // Export enabled per-entry env vars.
     let mut wrote_env = false;
     for e in entries {
@@ -149,6 +176,7 @@ pub fn export_env_sh_with_profile(
 /// Stale links whose target no longer exists are removed, so the directory
 /// never accumulates entries for deleted scripts.
 fn sync_script_links(
+    data: &WorkspaceData,
     workspace: &Workspace,
     script_dir: &Path,
     entries: &[Entry],
@@ -159,8 +187,10 @@ fn sync_script_links(
         .create_dir(&bin_dir)
         .map_err(|d| anyhow::anyhow!("创建 {} 失败: {d}", bin_dir.display()))?;
 
-    // Collect executable scripts from the scripts/ tree.
+    // Collect executable scripts from the project scripts/ tree and the
+    // workspace's managed assets/scripts/ tree.
     let mut scripts: Vec<(PathBuf, String)> = Vec::new();
+    let mut seen_canon: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     for e in entries {
         if !matches!(e.source, Source::ScriptDir(_)) || !e.executable {
             continue;
@@ -172,6 +202,10 @@ fn sync_script_links(
         if stem.is_empty() {
             continue;
         }
+        let canon = std::fs::canonicalize(&e.path).unwrap_or_else(|_| e.path.clone());
+        if !seen_canon.insert(canon) {
+            continue;
+        }
         let rel_parent = e
             .path
             .strip_prefix(script_dir)
@@ -181,6 +215,37 @@ fn sync_script_links(
             .filter(|s| !s.is_empty())
             .unwrap_or_default();
         scripts.push((e.path.clone(), rel_parent));
+    }
+
+    let managed_root = workspace.scripts_dir();
+    for asset in data.assets.values() {
+        if !asset.managed {
+            continue;
+        }
+        if let crate::core::asset::AssetData::Script(s) = &asset.data {
+            if !s.file_path.is_file() {
+                continue;
+            }
+            let executable = std::fs::metadata(&s.file_path)
+                .map(|m| crate::model::is_executable(&m))
+                .unwrap_or(false);
+            if !executable {
+                continue;
+            }
+            let canon = std::fs::canonicalize(&s.file_path).unwrap_or_else(|_| s.file_path.clone());
+            if !seen_canon.insert(canon) {
+                continue;
+            }
+            let rel_parent = s
+                .file_path
+                .strip_prefix(&managed_root)
+                .ok()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_string_lossy().replace('/', "-"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default();
+            scripts.push((s.file_path.clone(), rel_parent));
+        }
     }
 
     // Only names that collide get a parent-directory prefix.

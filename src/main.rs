@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 
 mod app;
+mod assets;
+mod cli;
 mod core;
 mod event;
 mod launch;
@@ -16,24 +18,26 @@ mod ui;
 use anyhow::Context;
 
 const HELP: &str = "\
-shshelf — 脚本与环境变量管理器
+shshelf — 个人开发者环境管理器（脚本、命令、环境变量、别名与 Compose）
 
 用法:
   shshelf [选项]
+  shshelf <子命令> [参数...]
 
 选项:
   -s, --scripts <DIR>   额外扫描的脚本目录（默认为项目内 scripts/）
   -C, --cwd <DIR>       运行脚本时的工作目录（默认当前目录）
       --list            列出发现的条目与 PATH 状态后退出（不启动 TUI）
       --list-rc         打印解析出的 shell 定义后退出
-      --export-env      安全导出 .shshelf/env.sh（不修改系统 rc 文件）
+      --export-env      安全导出工作空间 env.sh（不修改系统 rc 文件）
+      --export-aliases  安全导出工作空间 aliases.sh（不修改系统 rc 文件）
       --profile <NAME>  配合 --export-env：导出指定 profile 而不改变已保存的选择
   -h, --help            显示帮助
   -V, --version         显示版本
 
 说明:
   shshelf 只读取 ~/.zshrc、~/.bashrc 等文件用于展示，绝不修改它们。
-  所有写入（备注、标签、环境变量记录、env.sh）都在项目内 .shshelf/ 目录。
+  所有写入都在全局工作空间（默认 ../shshelf-workspace，可用 $SHSHELF_WORKSPACE 覆盖）。
 ";
 
 fn main() -> anyhow::Result<()> {
@@ -47,18 +51,26 @@ fn main() -> anyhow::Result<()> {
         }
     }));
 
-    let mut args = std::env::args().skip(1);
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(first) = raw_args.first() {
+        if cli::is_subcommand(first) {
+            return cli::dispatch(first, &raw_args[1..]);
+        }
+    }
+
+    let mut args = raw_args.into_iter();
     let mut script_dir = default_script_dir();
     let mut cwd: Option<PathBuf> = None;
     let mut list = false;
     let mut list_rc = false;
     let mut export_env = false;
+    let mut export_aliases = false;
     let mut profile: Option<String> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
-                print!("{HELP}");
+                print!("{HELP}\n{}", cli::subcommand_help());
                 return Ok(());
             }
             "-V" | "--version" => {
@@ -83,8 +95,9 @@ fn main() -> anyhow::Result<()> {
             "--list" => list = true,
             "--list-rc" => list_rc = true,
             "--export-env" => export_env = true,
+            "--export-aliases" => export_aliases = true,
             other => {
-                eprintln!("未知参数: {other}\n\n{HELP}");
+                eprintln!("未知参数: {other}\n\n{HELP}\n{}", cli::subcommand_help());
                 std::process::exit(2);
             }
         }
@@ -143,6 +156,10 @@ fn main() -> anyhow::Result<()> {
             launch::shell_quote(&out.display().to_string())
         );
         return Ok(());
+    }
+
+    if export_aliases {
+        return cli::dispatch("alias", &["export".to_string()]);
     }
 
     if list {
