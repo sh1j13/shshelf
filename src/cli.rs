@@ -1659,7 +1659,9 @@ fn cmd_plugin(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
             Ok(())
         }
         "untrust" => {
-            let name = rest.first().context("用法: shshelf plugin untrust <name>")?;
+            let name = rest
+                .first()
+                .context("用法: shshelf plugin untrust <name>")?;
             let (repo, mut data) = load_repo(workspace)?;
             if plugins::revoke_trust(&mut data, name) {
                 repo.save(workspace, &data)?;
