@@ -46,6 +46,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     match &app.mode {
         Mode::Input(input) => draw_input(f, app, input, t),
         Mode::Help => draw_help(f, app, area, t),
+        Mode::Onboarding => draw_onboarding(f, app, area, t),
         Mode::Confirm { message, .. } => draw_confirm(f, app, message, area, t),
         Mode::Profiles { selected } => draw_profiles(f, app, *selected, area, t),
         Mode::Trash { selected } => draw_trash(f, app, *selected, area, t),
@@ -846,6 +847,10 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect, t: Theme) {
             "Enter confirm   Esc cancel   Ctrl+U clear",
         ),
         Mode::Help => lang.t("任意键关闭帮助", "Press any key to close"),
+        Mode::Onboarding => lang.t(
+            "Enter / Esc 开始使用   M 切换主题   L 切换语言",
+            "Enter / Esc start   M cycle theme   L toggle language",
+        ),
         Mode::Confirm { .. } => lang.t("y 确认   n / Esc 取消", "y confirm   n / Esc cancel"),
         Mode::Profiles { .. } => lang.t(
             "j/k 选择   Enter 激活   a 新建   d 删除   n 停用   Esc 关闭",
@@ -1131,6 +1136,93 @@ fn draw_help(f: &mut Frame, app: &App, area: Rect, t: Theme) {
         ]));
     }
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_onboarding(f: &mut Frame, app: &App, area: Rect, t: Theme) {
+    let lang = app.lang();
+    let popup = centered(area, 74, 24.min(area.height.saturating_sub(2)).max(8));
+    f.render_widget(Clear, popup);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Double)
+        .border_style(Style::default().fg(t.accent))
+        .style(Style::default().bg(Color::Rgb(0x1a, 0x1a, 0x28)))
+        .title(Span::styled(
+            lang.t(" ◆ 欢迎使用 shshelf ", " ◆ Welcome to shshelf "),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(popup);
+    f.render_widget(block, popup);
+
+    let ws_line = match lang {
+        crate::i18n::Lang::Zh => format!("  工作空间: {}", app.workspace.display()),
+        crate::i18n::Lang::En => format!("  Workspace: {}", app.workspace.display()),
+    };
+    let init_sh = app.workspace.init_sh_file().display().to_string();
+    let theme_line = match lang {
+        crate::i18n::Lang::Zh => format!("  当前主题: {}   当前语言: {}", t.label, lang.label()),
+        crate::i18n::Lang::En => format!("  Theme: {}   Language: {}", t.label, lang.label()),
+    };
+
+    let lines = vec![
+        Line::raw(""),
+        Line::from(Span::styled(
+            lang.t(
+                "  个人开发者环境管理器 — 统一管理脚本、命令、环境变量、别名与 Compose。",
+                "  Your Personal Developer Environment Manager — scripts, commands, env, aliases & Compose.",
+            ),
+            Style::default().fg(t.fg).add_modifier(Modifier::BOLD),
+        )),
+        Line::raw(""),
+        Line::from(Span::styled(ws_line, Style::default().fg(t.ok))),
+        Line::from(Span::styled(
+            lang.t(
+                "  • 托管 (Managed): 导入的脚本/环境变量/别名/Compose 保存在工作空间（0600 权限）",
+                "  • Managed: imported scripts, env vars, aliases & Compose live in workspace (0600)",
+            ),
+            Style::default().fg(t.fg),
+        )),
+        Line::from(Span::styled(
+            lang.t(
+                "  • 索引 (Indexed): $PATH 命令与 ~/.zshrc/~/.bashrc 仅只读解析，绝不修改系统配置",
+                "  • Indexed: $PATH binaries & ~/.zshrc/~/.bashrc are strictly read-only, never edited",
+            ),
+            Style::default().fg(t.fg),
+        )),
+        Line::raw(""),
+        Line::from(Span::styled(
+            lang.t("  Shell 可选接入（手动加入 ~/.zshrc 或 ~/.bashrc）：", "  Optional shell integration (add to ~/.zshrc or ~/.bashrc):"),
+            Style::default().fg(t.accent_dim).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            format!("    source {init_sh}"),
+            Style::default().fg(t.warn),
+        )),
+        Line::raw(""),
+        Line::from(Span::styled(
+            lang.t("  常用快捷键：", "  Quick keys:"),
+            Style::default().fg(t.accent_dim).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            lang.t(
+                "    j/k 移动  h/l 切栏  / 搜索  Enter 运行  P Profile  a 新建  ? 帮助",
+                "    j/k move  h/l focus  / search  Enter run  P profiles  a new  ? help",
+            ),
+            Style::default().fg(t.fg),
+        )),
+        Line::raw(""),
+        Line::from(Span::styled(theme_line, Style::default().fg(t.muted))),
+        Line::raw(""),
+        Line::from(Span::styled(
+            lang.t(
+                "      [M] 切换主题    [L] 切换语言    [Enter / Esc] 开始使用",
+                "      [M] Cycle theme    [L] Toggle language    [Enter / Esc] Start",
+            ),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        )),
+    ];
+
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn draw_profiles(f: &mut Frame, app: &App, selected: usize, area: Rect, t: Theme) {
@@ -1436,6 +1528,7 @@ mod tests {
         let modes = [
             Mode::Normal,
             Mode::Help,
+            Mode::Onboarding,
             Mode::Profiles { selected: 0 },
             Mode::Trash { selected: 0 },
             Mode::Confirm {

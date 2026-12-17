@@ -81,6 +81,9 @@ pub struct WorkspaceData {
     /// Selected UI language (`zh` or `en`; empty means default `zh`).
     #[serde(default)]
     pub lang: String,
+    /// True once the user has dismissed the first-run onboarding modal.
+    #[serde(default)]
+    pub onboarding_seen: bool,
     #[serde(default)]
     pub trash: Vec<TrashItem>,
     /// Explicitly trusted plugins keyed by plugin name (`shshelf-<name>`).

@@ -4,6 +4,12 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.1] - 2026-12-17
+
+### Added
+
+- **TUI 首次启动引导弹窗（`Mode::Onboarding`）**：首次创建工作空间打开 TUI 时居中展示欢迎引导，说明工作空间路径、Managed/Indexed 边界、只读系统 rc 承诺、Shell 接入命令与常用快捷键；支持在引导弹窗内直接按 `M` 实时预览主题、按 `L` 切换简体中文/English，按 `Enter`/`Esc` 关闭后持久化记住不再弹出。
+
 ## [1.4.0] - 2026-12-17
 
 **Security Hardening & Reliability** 正式版本（Sprint 09–13）：全面加固 Secret、文件系统 Guard、文件权限、插件与 Compose 安全，提升异常恢复可靠性并扩展跨平台与多 Shell CI 验证。

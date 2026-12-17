@@ -143,6 +143,8 @@ pub enum Mode {
         action: ConfirmAction,
     },
     Help,
+    /// First-run onboarding modal introducing workspace, boundaries, and keys.
+    Onboarding,
     /// Overlay listing switchable environment profiles.
     Profiles {
         selected: usize,
@@ -260,15 +262,8 @@ impl App {
             include_system,
         };
         app.reload()?;
-        if first_run {
-            let lang = app.lang();
-            app.notify(
-                lang.t(
-                    "欢迎使用 shshelf！按 / 搜索 · a 新建脚本 · M 换主题 · L 切语言 · ? 帮助",
-                    "Welcome to shshelf! / search · a new script · M theme · L language · ? help",
-                ),
-                false,
-            );
+        if first_run && !app.data.onboarding_seen {
+            app.mode = Mode::Onboarding;
         }
         Ok(app)
     }

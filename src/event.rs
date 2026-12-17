@@ -199,6 +199,19 @@ fn handle_key(terminal: &mut Tui, app: &mut App, key: KeyEvent) -> anyhow::Resul
             app.mode = Mode::Normal;
             Ok(())
         }
+        Mode::Onboarding => {
+            match key.code {
+                KeyCode::Char('M') => app.next_theme(),
+                KeyCode::Char('L') => app.next_lang(),
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char(' ') => {
+                    app.data.onboarding_seen = true;
+                    app.save();
+                    app.mode = Mode::Normal;
+                }
+                _ => {}
+            }
+            Ok(())
+        }
         Mode::Profiles { selected } => {
             handle_profiles(app, key, selected);
             Ok(())
