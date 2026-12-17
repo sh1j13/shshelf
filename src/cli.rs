@@ -1391,10 +1391,20 @@ fn cmd_doctor(workspace: &Workspace, args: &[String]) -> anyhow::Result<()> {
     let update = args.iter().any(|a| a == "--update");
     let (repo, mut data) = load_repo(workspace)?;
     let exists = |name: &str| crate::model::command_exists(name);
+    let env_checks = health::check_environment(workspace, &data);
     let report = health::run_doctor(&mut data, &exists, update);
     if update {
         repo.save(workspace, &data)?;
     }
+
+    println!("环境与安全诊断:");
+    for chk in &env_checks {
+        println!("  [{}] {:<12} {}", chk.level.label(), chk.name, chk.detail);
+        if let Some(ref tip) = chk.suggestion {
+            println!("      建议: {tip}");
+        }
+    }
+    println!();
 
     println!(
         "健康检查完成: 共 {} 项 — 可用 {} / 警告 {} / 不可用 {}",

@@ -7,7 +7,180 @@ use crate::core::asset::{
     Asset, AssetData, AssetId, AssetStatus, AssetType, is_valid_alias_name, normalize_alias_shell,
 };
 use crate::model::{Exists, check_health, is_executable, is_valid_env_key};
+use crate::storage::Workspace;
 use crate::storage::repository::WorkspaceData;
+
+/// Severity level for environment and security diagnostic checks (`doctor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckLevel {
+    Pass,
+    Warn,
+    Fail,
+    Skip,
+}
+
+impl CheckLevel {
+    pub fn label(self) -> &'static str {
+        match self {
+            CheckLevel::Pass => "PASS",
+            CheckLevel::Warn => "WARN",
+            CheckLevel::Fail => "FAIL",
+            CheckLevel::Skip => "SKIP",
+        }
+    }
+}
+
+/// Single environment or security diagnostic item produced by `check_environment`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvCheck {
+    pub level: CheckLevel,
+    pub name: &'static str,
+    pub detail: String,
+    pub suggestion: Option<String>,
+}
+
+/// Run environment and security diagnostics across runtime version, shell,
+/// workspace file permissions, OS keyring availability, and trusted plugin integrity.
+pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<EnvCheck> {
+    let mut checks = Vec::new();
+
+    // 1. Version & platform
+    checks.push(EnvCheck {
+        level: CheckLevel::Pass,
+        name: "runtime",
+        detail: format!(
+            "shshelf v{} ({}/{})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        ),
+        suggestion: None,
+    });
+
+    // 2. Active shell
+    match std::env::var("SHELL") {
+        Ok(sh) if !sh.trim().is_empty() => checks.push(EnvCheck {
+            level: CheckLevel::Pass,
+            name: "shell",
+            detail: format!("$SHELL = {sh}"),
+            suggestion: None,
+        }),
+        _ => checks.push(EnvCheck {
+            level: CheckLevel::Skip,
+            name: "shell",
+            detail: "未检测到 $SHELL 环境变量".to_string(),
+            suggestion: Some("如需 Shell 集成，可运行 `shshelf profile init` 生成加载器".to_string()),
+        }),
+    }
+
+    // 3. Workspace & assets.json permissions
+    let assets_file = workspace.assets_file();
+    if !assets_file.is_file() {
+        checks.push(EnvCheck {
+            level: CheckLevel::Warn,
+            name: "workspace",
+            detail: format!("工作空间数据文件尚未创建: {}", assets_file.display()),
+            suggestion: Some("运行 `shshelf workspace init` 初始化工作空间".to_string()),
+        });
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut loose_files = Vec::new();
+            for path in [assets_file, workspace.env_sh_file(), workspace.env_fish_file()] {
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    let mode = meta.permissions().mode() & 0o777;
+                    if mode & 0o077 != 0 {
+                        loose_files.push(format!("{} ({:04o})", path.display(), mode));
+                    }
+                }
+            }
+            if loose_files.is_empty() {
+                checks.push(EnvCheck {
+                    level: CheckLevel::Pass,
+                    name: "permissions",
+                    detail: "敏感数据文件权限正常（仅属主可读写 0600）".to_string(),
+                    suggestion: None,
+                });
+            } else {
+                checks.push(EnvCheck {
+                    level: CheckLevel::Warn,
+                    name: "permissions",
+                    detail: format!("以下敏感文件权限过宽: {}", loose_files.join(", ")),
+                    suggestion: Some("建议执行 `chmod 600` 收紧权限，或重新保存配置".to_string()),
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            checks.push(EnvCheck {
+                level: CheckLevel::Skip,
+                name: "permissions",
+                detail: "当前平台跳过 POSIX 0600 权限位检查".to_string(),
+                suggestion: None,
+            });
+        }
+    }
+
+    // 4. OS Keyring backend
+    let backend = crate::core::keyring::detect_backend();
+    if backend.is_available() {
+        checks.push(EnvCheck {
+            level: CheckLevel::Pass,
+            name: "keyring",
+            detail: format!("系统密钥环可用: {}", backend.label()),
+            suggestion: None,
+        });
+    } else {
+        checks.push(EnvCheck {
+            level: CheckLevel::Skip,
+            name: "keyring",
+            detail: format!("系统密钥环不可用: {}", backend.label()),
+            suggestion: Some(
+                "如需使用 secret:// 凭据引用，Linux 请安装 libsecret-tools (secret-tool)".to_string(),
+            ),
+        });
+    }
+
+    // 5. Trusted plugins integrity
+    if data.trusted_plugins.is_empty() {
+        checks.push(EnvCheck {
+            level: CheckLevel::Pass,
+            name: "plugins",
+            detail: "尚未记录已信任插件".to_string(),
+            suggestion: None,
+        });
+    } else {
+        let mut tampered = Vec::new();
+        for (name, rec) in &data.trusted_plugins {
+            match crate::plugins::file_sha256_hex(&rec.canonical_path) {
+                Ok(hash) if hash == rec.sha256 => {}
+                Ok(_) => tampered.push(format!("{name} (SHA-256 已变更)")),
+                Err(_) => tampered.push(format!("{name} (文件缺失或不可读)")),
+            }
+        }
+        if tampered.is_empty() {
+            checks.push(EnvCheck {
+                level: CheckLevel::Pass,
+                name: "plugins",
+                detail: format!("{} 个已信任插件校验通过", data.trusted_plugins.len()),
+                suggestion: None,
+            });
+        } else {
+            checks.push(EnvCheck {
+                level: CheckLevel::Warn,
+                name: "plugins",
+                detail: format!("插件完整性异常: {}", tampered.join(", ")),
+                suggestion: Some(
+                    "请执行 `shshelf plugin verify <name>` 核对或 `shshelf plugin untrust <name>` 撤销信任"
+                        .to_string(),
+                ),
+            });
+        }
+    }
+
+    checks
+}
 
 /// Diagnostic result for a single asset, including actionable remediation hints.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -348,5 +521,61 @@ mod tests {
             data.asset(&AssetId::alias("sh", "gs")).unwrap().status,
             AssetStatus::Ready
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_environment_detects_loose_permissions_and_tampered_plugins() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir()
+            .join(format!("shshelf-doctor-env-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let ws = Workspace::at(root.clone());
+        ws.init().unwrap();
+
+        use crate::storage::repository::AssetRepository;
+        let repo = crate::storage::repository::JsonRepository::new();
+        let mut data = WorkspaceData::new();
+        // Record a trusted plugin pointing to a file we then tamper with.
+        let plug_path = ws.plugins_dir().join("shshelf-demo");
+        ws.guard().write(&plug_path, b"#!/bin/sh\necho v1\n").unwrap();
+        let orig_hash = crate::plugins::file_sha256_hex(&plug_path).unwrap();
+        let info = crate::plugins::PluginInfo {
+            name: "demo".into(),
+            path: plug_path.clone(),
+            canonical_path: std::fs::canonicalize(&plug_path).unwrap(),
+            source: "workspace",
+        };
+        crate::plugins::record_trust(&mut data, &info, &orig_hash);
+        repo.save(&ws, &data).unwrap();
+
+        // Initially permissions are 0600 and plugin matches -> both PASS.
+        let ok_checks = check_environment(&ws, &data);
+        assert!(ok_checks
+            .iter()
+            .any(|c| c.name == "permissions" && c.level == CheckLevel::Pass));
+        assert!(ok_checks
+            .iter()
+            .any(|c| c.name == "plugins" && c.level == CheckLevel::Pass));
+
+        // Loosen assets.json permissions to 0644 and tamper with plugin -> both WARN.
+        std::fs::set_permissions(ws.assets_file(), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        ws.guard()
+            .write(&plug_path, b"#!/bin/sh\necho tampered\n")
+            .unwrap();
+
+        let warn_checks = check_environment(&ws, &data);
+        assert!(warn_checks
+            .iter()
+            .any(|c| c.name == "permissions" && c.level == CheckLevel::Warn));
+        assert!(warn_checks
+            .iter()
+            .any(|c| c.name == "plugins" && c.level == CheckLevel::Warn));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
