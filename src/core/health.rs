@@ -39,12 +39,15 @@ pub struct EnvCheck {
     pub suggestion: Option<String>,
 }
 
-/// Run environment and security diagnostics across runtime version, shell,
-/// workspace file permissions, OS keyring availability, and trusted plugin integrity.
+/// Run comprehensive read-only environment and security diagnostics across all
+/// six domains: Workspace, Profile, Shell Integration, Secret, Plugin, and Compose.
+///
+/// Strictly read-only: never modifies user files or shell rc files, and never
+/// outputs secret plaintext values.
 pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<EnvCheck> {
     let mut checks = Vec::new();
 
-    // 1. Version & platform
+    // 1. Runtime & Workspace
     checks.push(EnvCheck {
         level: CheckLevel::Pass,
         name: "runtime",
@@ -57,25 +60,6 @@ pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<Env
         suggestion: None,
     });
 
-    // 2. Active shell
-    match std::env::var("SHELL") {
-        Ok(sh) if !sh.trim().is_empty() => checks.push(EnvCheck {
-            level: CheckLevel::Pass,
-            name: "shell",
-            detail: format!("$SHELL = {sh}"),
-            suggestion: None,
-        }),
-        _ => checks.push(EnvCheck {
-            level: CheckLevel::Skip,
-            name: "shell",
-            detail: "未检测到 $SHELL 环境变量".to_string(),
-            suggestion: Some(
-                "如需 Shell 集成，可运行 `shshelf profile init` 生成加载器".to_string(),
-            ),
-        }),
-    }
-
-    // 3. Workspace & assets.json permissions
     let assets_file = workspace.assets_file();
     if !assets_file.is_file() {
         checks.push(EnvCheck {
@@ -85,6 +69,39 @@ pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<Env
             suggestion: Some("运行 `shshelf workspace init` 初始化工作空间".to_string()),
         });
     } else {
+        let mut leftovers = Vec::new();
+        for dir in [workspace.store_dir(), workspace.compose_dir()] {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(".tmp-") || name.starts_with(".staging-") {
+                        leftovers.push(entry.path().display().to_string());
+                    }
+                }
+            }
+        }
+        if leftovers.is_empty() {
+            checks.push(EnvCheck {
+                level: CheckLevel::Pass,
+                name: "workspace",
+                detail: format!(
+                    "工作空间正常（无残留临时/暂存文件）: {}",
+                    workspace.root().display()
+                ),
+                suggestion: None,
+            });
+        } else {
+            checks.push(EnvCheck {
+                level: CheckLevel::Warn,
+                name: "workspace",
+                detail: format!("检测到 {} 个未清理的临时/暂存文件", leftovers.len()),
+                suggestion: Some(
+                    "检查是否存在异常中断写入，确认无误后手动清理残留 .tmp-/.staging- 文件"
+                        .to_string(),
+                ),
+            });
+        }
+
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -128,7 +145,91 @@ pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<Env
         }
     }
 
-    // 4. OS Keyring backend
+    // 2. Profile consistency
+    let sync = crate::assets::environment::profile_sync_status(data);
+    let missing_active = sync
+        .target
+        .as_deref()
+        .map(|name| {
+            !data.profiles.iter().any(|p| p.name == name)
+                && crate::assets::environment::list_envs(data, Some(name)).is_empty()
+        })
+        .unwrap_or(false);
+    if missing_active {
+        checks.push(EnvCheck {
+            level: CheckLevel::Fail,
+            name: "profile",
+            detail: format!(
+                "当前激活的 Profile '{}' 不存在或为空",
+                sync.target.as_deref().unwrap_or("")
+            ),
+            suggestion: Some("运行 `shshelf profile status` 检查并切换到有效 Profile".to_string()),
+        });
+    } else if !sync.in_sync() {
+        checks.push(EnvCheck {
+            level: CheckLevel::Warn,
+            name: "profile",
+            detail: format!(
+                "目标 Profile ({}) 与当前终端已加载 Profile ({}) 不一致",
+                sync.target.as_deref().unwrap_or("未激活"),
+                sync.loaded.as_deref().unwrap_or("未加载")
+            ),
+            suggestion: Some(
+                "在当前终端执行 `shshelf-reload` 或重新 `source` init.sh/init.fish".to_string(),
+            ),
+        });
+    } else {
+        checks.push(EnvCheck {
+            level: CheckLevel::Pass,
+            name: "profile",
+            detail: format!(
+                "Profile 状态一致（当前: {}）",
+                sync.target.as_deref().unwrap_or("默认/未激活")
+            ),
+            suggestion: None,
+        });
+    }
+
+    // 3. Shell integration (strictly read-only inspection)
+    match std::env::var("SHELL") {
+        Ok(sh) if !sh.trim().is_empty() => {
+            checks.push(EnvCheck {
+                level: CheckLevel::Pass,
+                name: "shell",
+                detail: format!("$SHELL = {sh}"),
+                suggestion: None,
+            });
+            let init_exists =
+                workspace.init_sh_file().is_file() || workspace.init_fish_file().is_file();
+            if !init_exists {
+                checks.push(EnvCheck {
+                    level: CheckLevel::Skip,
+                    name: "shell-loader",
+                    detail: "尚未生成 Shell 统一加载器（init.sh / init.fish）".to_string(),
+                    suggestion: Some(
+                        "如需 Shell 集成，运行 `shshelf profile init` 生成加载器".to_string(),
+                    ),
+                });
+            } else {
+                checks.push(EnvCheck {
+                    level: CheckLevel::Pass,
+                    name: "shell-loader",
+                    detail: "已生成 Shell 加载器文件（init.sh / init.fish）".to_string(),
+                    suggestion: None,
+                });
+            }
+        }
+        _ => checks.push(EnvCheck {
+            level: CheckLevel::Skip,
+            name: "shell",
+            detail: "未检测到 $SHELL 环境变量".to_string(),
+            suggestion: Some(
+                "如需 Shell 集成，可运行 `shshelf profile init` 生成加载器".to_string(),
+            ),
+        }),
+    }
+
+    // 4. Secret keyring & secret:// reference validation (never prints secret values)
     let backend = crate::core::keyring::detect_backend();
     if backend.is_available() {
         checks.push(EnvCheck {
@@ -149,7 +250,66 @@ pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<Env
         });
     }
 
-    // 5. Trusted plugins integrity
+    let mut total_secret_refs = 0usize;
+    let mut bad_secret_refs = Vec::new();
+    for a in data.assets.values() {
+        if let AssetData::Environment(e) = &a.data {
+            if e.value.trim().starts_with("secret://") {
+                total_secret_refs += 1;
+                if crate::core::secret::parse_secret_ref(&e.value, &e.profile_id).is_none() {
+                    bad_secret_refs.push(format!("{}:{}", e.profile_id, e.key));
+                }
+            }
+        }
+    }
+    for p in &data.profiles {
+        for v in &p.vars {
+            if v.value.trim().starts_with("secret://") {
+                total_secret_refs += 1;
+                if crate::core::secret::parse_secret_ref(&v.value, &p.name).is_none() {
+                    bad_secret_refs.push(format!("{}:{}", p.name, v.key));
+                }
+            }
+        }
+    }
+    if !bad_secret_refs.is_empty() {
+        checks.push(EnvCheck {
+            level: CheckLevel::Fail,
+            name: "secret-refs",
+            detail: format!(
+                "存在格式非法的 secret:// 引用: {}",
+                bad_secret_refs.join(", ")
+            ),
+            suggestion: Some(
+                "secret:// 引用格式应为 `secret://<key>` 或 `secret://<profile>:<key>`".to_string(),
+            ),
+        });
+    } else if total_secret_refs > 0 && !backend.is_available() {
+        checks.push(EnvCheck {
+            level: CheckLevel::Warn,
+            name: "secret-refs",
+            detail: format!(
+                "配置了 {} 个 secret:// 引用，但当前环境系统密钥环不可用",
+                total_secret_refs
+            ),
+            suggestion: Some(
+                "安装并解锁系统密钥环（Linux: secret-tool / macOS: Keychain）".to_string(),
+            ),
+        });
+    } else {
+        checks.push(EnvCheck {
+            level: CheckLevel::Pass,
+            name: "secret-refs",
+            detail: if total_secret_refs == 0 {
+                "未配置 secret:// 引用（无格式异常）".to_string()
+            } else {
+                format!("{} 个 secret:// 引用格式合法", total_secret_refs)
+            },
+            suggestion: None,
+        });
+    }
+
+    // 5. Trusted plugins integrity & permissions
     if data.trusted_plugins.is_empty() {
         checks.push(EnvCheck {
             level: CheckLevel::Pass,
@@ -158,15 +318,18 @@ pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<Env
             suggestion: None,
         });
     } else {
-        let mut tampered = Vec::new();
+        let mut issues = Vec::new();
         for (name, rec) in &data.trusted_plugins {
+            if crate::plugins::is_world_writable(&rec.canonical_path) {
+                issues.push(format!("{name} (全局可写 o+w)"));
+            }
             match crate::plugins::file_sha256_hex(&rec.canonical_path) {
                 Ok(hash) if hash == rec.sha256 => {}
-                Ok(_) => tampered.push(format!("{name} (SHA-256 已变更)")),
-                Err(_) => tampered.push(format!("{name} (文件缺失或不可读)")),
+                Ok(_) => issues.push(format!("{name} (SHA-256 已变更)")),
+                Err(_) => issues.push(format!("{name} (文件缺失或不可读)")),
             }
         }
-        if tampered.is_empty() {
+        if issues.is_empty() {
             checks.push(EnvCheck {
                 level: CheckLevel::Pass,
                 name: "plugins",
@@ -177,11 +340,70 @@ pub fn check_environment(workspace: &Workspace, data: &WorkspaceData) -> Vec<Env
             checks.push(EnvCheck {
                 level: CheckLevel::Warn,
                 name: "plugins",
-                detail: format!("插件完整性异常: {}", tampered.join(", ")),
+                detail: format!("插件安全/完整性异常: {}", issues.join(", ")),
                 suggestion: Some(
                     "请执行 `shshelf plugin verify <name>` 核对或 `shshelf plugin untrust <name>` 撤销信任"
                         .to_string(),
                 ),
+            });
+        }
+    }
+
+    // 6. Compose projects YAML & risk summary
+    let compose_assets: Vec<_> = data
+        .assets
+        .values()
+        .filter_map(|a| match &a.data {
+            AssetData::Compose(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    if compose_assets.is_empty() {
+        checks.push(EnvCheck {
+            level: CheckLevel::Skip,
+            name: "compose",
+            detail: "工作空间中尚未纳管 Compose 项目".to_string(),
+            suggestion: None,
+        });
+    } else {
+        let mut parse_errors = 0usize;
+        let mut high_risks = 0usize;
+        for c in &compose_assets {
+            for r in crate::assets::compose::scan_compose_project_risks(c) {
+                if r.category == "yaml-parse-error" {
+                    parse_errors += 1;
+                } else if r.level.requires_confirmation() {
+                    high_risks += 1;
+                }
+            }
+        }
+        if parse_errors > 0 {
+            checks.push(EnvCheck {
+                level: CheckLevel::Fail,
+                name: "compose",
+                detail: format!("{} 个 Compose 配置文件存在 YAML 解析错误", parse_errors),
+                suggestion: Some("运行 `shshelf compose check <name>` 查看具体解析错误".to_string()),
+            });
+        } else if high_risks > 0 {
+            checks.push(EnvCheck {
+                level: CheckLevel::Warn,
+                name: "compose",
+                detail: format!(
+                    "{} 个 Compose 项目中检测到 {} 项 HIGH/CRITICAL 风险配置",
+                    compose_assets.len(),
+                    high_risks
+                ),
+                suggestion: Some("运行 `shshelf compose check <name>` 逐项核对风险".to_string()),
+            });
+        } else {
+            checks.push(EnvCheck {
+                level: CheckLevel::Pass,
+                name: "compose",
+                detail: format!(
+                    "{} 个 Compose 项目解析正常且无高风险项",
+                    compose_assets.len()
+                ),
+                suggestion: None,
             });
         }
     }
@@ -590,6 +812,40 @@ mod tests {
             warn_checks
                 .iter()
                 .any(|c| c.name == "plugins" && c.level == CheckLevel::Warn)
+        );
+
+        // Inject leftover .tmp file, malformed secret:// ref, and nonexistent active profile.
+        std::fs::write(ws.store_dir().join(".tmp-stale"), b"leftover").unwrap();
+        data.active_profile = Some("ghost-profile".into());
+        data.create_asset(Asset::new(
+            AssetId::environment("prod", "BAD_REF"),
+            "BAD_REF",
+            AssetData::Environment(EnvironmentData {
+                key: "BAD_REF".into(),
+                value: "secret://".into(),
+                profile_id: "prod".into(),
+                secret: true,
+                enabled: true,
+                ..Default::default()
+            }),
+        ))
+        .unwrap();
+
+        let deep_checks = check_environment(&ws, &data);
+        assert!(
+            deep_checks
+                .iter()
+                .any(|c| c.name == "workspace" && c.level == CheckLevel::Warn)
+        );
+        assert!(
+            deep_checks
+                .iter()
+                .any(|c| c.name == "profile" && c.level == CheckLevel::Fail)
+        );
+        assert!(
+            deep_checks
+                .iter()
+                .any(|c| c.name == "secret-refs" && c.level == CheckLevel::Fail)
         );
 
         let _ = std::fs::remove_dir_all(&root);
